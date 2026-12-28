@@ -26,6 +26,7 @@ les variables tenen prioritat sobre la configuració desada.
 | `TRESDL_PORT` | `8765` | port web. En mode servidor, si està ocupat el programa s'atura amb un error |
 | `TRESDL_DATA_DIR` | `%APPDATA%\3CatDownloader`, `~/.3catdownloader` (Docker: `/config`) | configuració, cua, registres i clau de sessió |
 | `TRESDL_DOWNLOAD_DIR` | Configuració (Docker: `/downloads`) | carpeta dels vídeos; si és definida, no es pot canviar des de la pàgina |
+| `TRESDL_MOVIES_DIR` | Configuració (`<carpeta dels vídeos>/Pel·lícules`) | carpeta de les pel·lícules, p. ex. la de la biblioteca de pel·lícules de Jellyfin; si és definida, no es pot canviar des de la pàgina |
 | `TRESDL_PASSWORD` | | contrasenya fixa; no es desa enlloc i no es pot canviar des de la pàgina |
 | `TRESDL_API_KEY` | es genera sola | clau d'API fixa |
 | `TRESDL_AUTH` | `auto` | `auto` (contrasenya només en mode servidor), `required` o `none` (sense contrasenya: no ho facis) |
@@ -49,12 +50,33 @@ A Windows, l'executable `3CatDownloader.exe` accepta les mateixes opcions.
 |---|---|
 | Carpeta de descàrrega | on es desen els vídeos |
 | Plantilla de nom de fitxer | per defecte `{series}/Season {season:02d}/{series} - S{season:02d}E{episode:02d} - {title}` |
+| Carpeta de pel·lícules | on es desen les pel·lícules. Buida: la subcarpeta `Pel·lícules` de la carpeta de descàrrega |
+| Plantilla de nom de les pel·lícules | per defecte `{title} ({year})/{title} ({year})`. Camps: `{title}`, `{year}` (any d'estrena, de TMDB), `{date}` (data d'emissió a 3cat) i `{id}`. Si no se sap l'any, `{year}` i els parèntesis o el guió del costat no s'escriuen |
 | Descàrregues simultànies | de 1 a 8 |
 | Qualitat per defecte | millor disponible, 1080p, 720p, 576p, 480p o MP4 directe |
 | Ometre existents | no torna a baixar un capítol si el fitxer ja hi és |
-| Informació per a Jellyfin | desa un fitxer `.nfo` i la imatge de cada capítol al costat del vídeo, i `tvshow.nfo` i `poster.jpg` a la carpeta de la sèrie. Així Jellyfin mostra el títol, la descripció i la data de 3cat dels programes que no són a TheTVDB (informatius, magazins, esports). No sobreescriu cap fitxer que ja existeixi. Les descàrregues de Sonarr i Radarr no en porten, perquè ja en fan els seus |
+| Informació per a Jellyfin | desa un fitxer `.nfo` i la imatge de cada capítol al costat del vídeo, i `tvshow.nfo` i `poster.jpg` a la carpeta de la sèrie. Així Jellyfin mostra el títol, la descripció i la data de 3cat dels programes que no són a TheTVDB (informatius, magazins, esports). Les pel·lícules porten un `.nfo` de pel·lícula (amb l'any i els identificadors de TMDB i IMDb, si es troben), un pòster i un fons. No sobreescriu cap fitxer que ja existeixi. Les descàrregues de Sonarr i Radarr no en porten, perquè ja en fan els seus |
 | Correspondències amb TheTVDB i TMDB | per a Sonarr i Radarr: vegeu [sonarr-radarr.md](sonarr-radarr.md#quan-no-la-troba-sola-correspondències-manuals) |
 | Subtítols, incrustar-los, audiodescripció | |
+
+## Pel·lícules
+
+Les pel·lícules es troben a la mateixa cerca que les sèries, o amb el botó «Pel·lícules
+noves» de la pàgina d'inici. També es pot enganxar l'enllaç d'una pel·lícula de 3cat.
+
+Es desen a part, com les vol Jellyfin:
+
+```
+Pel·lícules/13 minuts per matar Hitler (2015)/13 minuts per matar Hitler (2015).mp4
+```
+
+L'any és el de l'estrena, no el de l'emissió a 3cat. Es busca a TMDB amb el mateix servei
+que fa servir Radarr, i només es fa servir si un dels títols de TMDB és el de 3cat. Si n'hi
+ha més d'una amb el mateix títol, es tria la de durada més semblant. Si no es troba, la
+pel·lícula es desa sense any. Si una pel·lícula surt amb l'any equivocat, afegeix-ne la
+correspondència amb TMDB a Configuració.
+
+A Jellyfin, fes una biblioteca de tipus «Pel·lícules» que apunti a la carpeta de pel·lícules.
 
 ## Proxy invers
 

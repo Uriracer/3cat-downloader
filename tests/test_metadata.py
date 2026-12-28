@@ -109,3 +109,61 @@ def test_metadata_can_be_turned_off(make_manager, settings: Settings) -> None:
     mgr.start()
     assert final(mgr, job.id).status == JobStatus.COMPLETED
     assert [p.suffix for p in Path(settings.download_dir).rglob("*") if p.is_file()] == [".mp4"]
+
+
+# --------------------------------------------------------------------------- films
+
+def make_film(vid: int = 50, **kw):
+    base = dict(program_id=0, program_title="Tres Mares", title="Tres Mares", raw_title="Tres Mares",
+                season_id="", season_number=None, episode_number=None, absolute_number=None,
+                air_date="2026-12-10", kind="film", year=2024, tmdb_id=1542926, imdb_id="tt38084411",
+                description="Dues germanes.", duration_seconds=372,
+                image="https://img/169.jpg", poster="https://img/poster.jpg")
+    base.update(kw)
+    return make_ep(vid, **base)
+
+
+def test_movie_nfo_identifies_the_film() -> None:
+    root = ET.fromstring(metadata.movie_nfo(make_film()))
+    assert root.tag == "movie"
+    assert (root.findtext("title"), root.findtext("year"), root.findtext("plot"), root.findtext("runtime")) == \
+        ("Tres Mares", "2024", "Dues germanes.", "6")
+    ids = {u.get("type"): (u.text, u.get("default")) for u in root.findall("uniqueid")}
+    assert ids == {"tmdb": ("1542926", "true"), "imdb": ("tt38084411", None), "3cat": ("50", None)}
+    assert root.find("season") is None and root.find("showtitle") is None
+
+    unknown = ET.fromstring(metadata.movie_nfo(make_film(year=None, tmdb_id=None, imdb_id="")))
+    assert unknown.find("year") is None
+    assert [(u.get("type"), u.get("default")) for u in unknown.findall("uniqueid")] == [("3cat", "true")]
+
+
+def test_movie_pictures_are_named_after_the_video(tmp_path: Path) -> None:
+    video = tmp_path / "Tres Mares (2024)" / "Tres Mares (2024).mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"video")
+    written = metadata.write_movie_metadata(str(video), make_film(), fetch_image=fetch)
+    assert sorted(Path(p).name for p in written) == [
+        "Tres Mares (2024)-fanart.jpg", "Tres Mares (2024)-poster.jpg", "Tres Mares (2024).nfo"]
+    assert (video.parent / "Tres Mares (2024)-poster.jpg").read_bytes() == POSTER + b"https://img/poster.jpg"
+    assert not (video.parent / metadata.SERIES_NFO).exists()
+
+
+def test_films_go_to_the_movies_folder(make_manager, settings: Settings, tmp_path: Path) -> None:
+    client = ProgramClient()
+    mgr = make_manager(client)
+    mgr.fetch_image = fetch
+    install_fake_ytdlp(mgr)
+    job = mgr.enqueue([make_film(), make_film(51, title="Sense any", year=None, tmdb_id=None)],
+                      category="movies")
+    mgr.start()
+    for j in job:
+        assert final(mgr, j.id).status == JobStatus.COMPLETED
+    movies = Path(naming.movies_root(settings))
+    assert movies == Path(settings.download_dir) / naming.MOVIES_SUBDIR
+    folder = movies / "Tres Mares (2024)"
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "Tres Mares (2024)-fanart.jpg", "Tres Mares (2024)-poster.jpg", "Tres Mares (2024).mp4",
+        "Tres Mares (2024).nfo"]
+    assert (movies / "Sense any" / "Sense any.mp4").is_file()
+    assert client.programs == []                               # no programme for films
+    assert mgr.get(job[0].id).output_path == str(folder / "Tres Mares (2024).mp4")

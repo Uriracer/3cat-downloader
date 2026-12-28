@@ -265,6 +265,8 @@ label { font-weight: 600; }
   cursor: pointer;
 }
 .chip:hover { background: var(--surface-2); }
+.chip-accent { border-color: var(--accent); color: var(--accent-text); }
+.chip-accent:hover { background: var(--accent-soft); }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
 .chip-count {
   font-size: .78rem;
@@ -361,6 +363,10 @@ label { font-weight: 600; }
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+.subsection-title { margin: 8px 0 12px; font-size: 1.05rem; }
+.film-section { margin-top: 24px; }
+.film-section:first-child, .section-header + .film-section { margin-top: 0; }
 
 .img-placeholder.img-placeholder {
   display: flex;

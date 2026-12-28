@@ -3,18 +3,24 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tresdl.models import Episode
 from tresdl.naming import (
+    DEFAULT_MOVIE_TEMPLATE,
     DEFAULT_TEMPLATE,
     MAX_COMPONENT_LENGTH,
+    MOVIES_SUBDIR,
     audio_description_path,
     episode_path,
+    movie_path,
     sanitize,
     subtitle_path,
+    validate_movie_template,
     validate_template,
+    video_path,
 )
 
 
@@ -206,3 +212,53 @@ def test_season_zero_goes_to_specials(tmp_path: Path) -> None:
     assert path.name == "Merlí - 2017-12-19 - Un Vasco en Polonia.mp4"
     real = Path(episode_path(str(tmp_path), make_ep()))
     assert real != path and "S01E01" in real.name
+
+
+# --------------------------------------------------------------------------- films
+
+def make_film(**kw) -> Episode:
+    base = dict(id=6409146, program_id=0, program_title="13 minuts per matar Hitler",
+                title="13 minuts per matar Hitler", raw_title="13 minuts per matar Hitler",
+                air_date="2026-11-01", kind="film", year=2015)
+    base.update(kw)
+    return Episode(**base)
+
+
+def test_film_layout_for_jellyfin(tmp_path: Path) -> None:
+    assert rel(tmp_path, movie_path(str(tmp_path), make_film())) == \
+        "13 minuts per matar Hitler (2015)/13 minuts per matar Hitler (2015).mp4"
+    # Unknown year: no "()" and no guessed year.
+    assert rel(tmp_path, movie_path(str(tmp_path), make_film(year=None))) == \
+        "13 minuts per matar Hitler/13 minuts per matar Hitler.mp4"
+
+
+@pytest.mark.parametrize("template, with_year, without_year", [
+    ("{title} [{year}]", "T [2015].mp4", "T.mp4"),
+    ("{title} - {year}/{title}", "T - 2015/T.mp4", "T/T.mp4"),
+    ("{year}/{title}", "2015/T.mp4", "T.mp4"),
+    ("{title} {date} {id}", "T 2026-11-01 7.mp4", "T 2026-11-01 7.mp4"),
+])
+def test_film_templates(tmp_path: Path, template: str, with_year: str, without_year: str) -> None:
+    film = make_film(id=7, title="T")
+    assert rel(tmp_path, movie_path(str(tmp_path), film, "mp4", template)) == with_year
+    film.year = None
+    assert rel(tmp_path, movie_path(str(tmp_path), film, "mp4", template)) == without_year
+
+
+def test_validate_movie_template() -> None:
+    validate_movie_template(DEFAULT_MOVIE_TEMPLATE)
+    validate_movie_template("{id}")
+    for bad in ("", "{series}/{title}", "{year}", "{title"):
+        with pytest.raises(ValueError):
+            validate_movie_template(bad)
+
+
+def test_video_path_picks_the_films_folder(tmp_path: Path) -> None:
+    settings = SimpleNamespace(download_dir=str(tmp_path / "v"), filename_template=DEFAULT_TEMPLATE,
+                               movies_dir="", movie_template=DEFAULT_MOVIE_TEMPLATE)
+    film = make_film(title="T", year=None)
+    assert rel(tmp_path, video_path(settings, film)) == f"v/{MOVIES_SUBDIR}/T/T.mp4"
+    assert rel(tmp_path, video_path(settings, make_ep())) == "v/Merlí/Season 01/Merlí - S01E01 - Els peripatètics.mp4"
+    settings.movies_dir = str(tmp_path / "Pelis")
+    settings.movie_template = "{title}"
+    assert rel(tmp_path, video_path(settings, film)) == "Pelis/T.mp4"

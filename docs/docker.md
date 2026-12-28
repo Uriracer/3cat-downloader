@@ -54,6 +54,16 @@ Obre `http://<ip-del-servidor>:8765/` i crea la contrasenya.
 | `/config` | configuració, cua de descàrregues, registres i clau de sessió |
 | `/downloads` | vídeos descarregats (es pot canviar amb `TRESDL_DOWNLOAD_DIR`) |
 
+Les pel·lícules van a `/downloads/Pel·lícules`. Per desar-les directament a la biblioteca de
+pel·lícules de Jellyfin, munta-la al contenidor i indica-la amb `TRESDL_MOVIES_DIR`:
+
+```yaml
+    environment:
+      TRESDL_MOVIES_DIR: /movies
+    volumes:
+      - /srv/media/movies:/movies
+```
+
 ## Permisos: PUID i PGID
 
 El programa s'executa amb l'usuari `PUID:PGID`. Posa-hi el mateix usuari que fan servir

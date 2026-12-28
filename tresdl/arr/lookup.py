@@ -84,6 +84,7 @@ class MovieHit:
     tmdb_id: int
     title: str
     year: Optional[int] = None
+    runtime: Optional[int] = None     # minutes
 
 
 @dataclass
@@ -406,7 +407,8 @@ class SeriesLookup:
             params["year"] = year
 
         def produce() -> list[dict]:
-            return [asdict(MovieHit(int(m["TmdbId"]), str(m.get("Title") or ""), m.get("Year") or None))
+            return [asdict(MovieHit(int(m["TmdbId"]), str(m.get("Title") or ""), m.get("Year") or None,
+                                    m.get("Runtime") or None))
                     for m in (self._fetch(f"{RADARR_API}/search", params) or [])
                     if isinstance(m, dict) and m.get("TmdbId")]
 

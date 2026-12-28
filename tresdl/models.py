@@ -53,6 +53,16 @@ class Episode:
     duration_seconds: Optional[int] = None
     description: str = ""
     image: Optional[str] = None
+    #: "episode" (saved with the series template) or "film" (movie folder and template).
+    kind: str = "episode"
+    poster: Optional[str] = None           # portrait picture (films)
+    year: Optional[int] = None             # release year (films, from TMDB; None if unknown)
+    tmdb_id: Optional[int] = None
+    imdb_id: str = ""
+
+    @property
+    def is_film(self) -> bool:
+        return self.kind == "film"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -122,7 +132,7 @@ class DownloadJob:
     error: Optional[str] = None
     created_at: float = 0.0        # unix time
     finished_at: Optional[float] = None
-    category: str = "tv"           # "tv" | "movies" (Sonarr/Radarr categories)
+    category: str = "tv"           # "tv" | "movies" (films and Sonarr/Radarr categories)
     #: Explicit output file (absolute, ".mp4") instead of the settings template.
     #: Used by the Sonarr/Radarr integration (one folder per release).
     target: Optional[str] = None

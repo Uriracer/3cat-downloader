@@ -39,6 +39,7 @@ import threading
 from contextlib import asynccontextmanager
 from enum import Enum
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Literal, Optional, Protocol
 from urllib.parse import parse_qs, urlsplit
 
@@ -195,7 +196,7 @@ def env_overrides() -> dict[str, Any]:
     for name, var in LOCKABLE_FIELDS.items():
         value = (os.environ.get(var) or "").strip()
         if value:
-            out[name] = str(_expand_user(value)) if name == "download_dir" else value
+            out[name] = str(_expand_user(value)) if name in ("download_dir", "movies_dir") else value
     return out
 
 
@@ -342,9 +343,14 @@ class ChangePasswordRequest(BaseModel):
 
 
 class NamingPreviewRequest(BaseModel):
+    """``kind="film"`` previews ``movie_template`` under ``movies_dir`` (empty = the
+    films subfolder of ``download_dir``)."""
     model_config = ConfigDict(extra="ignore")
     filename_template: str = Field(default="", max_length=500)
     download_dir: Optional[str] = Field(default=None, max_length=1000)
+    kind: Literal["episode", "film"] = "episode"
+    movie_template: str = Field(default="", max_length=500)
+    movies_dir: Optional[str] = Field(default=None, max_length=1000)
 
 
 #: Sample episode for ``POST /api/naming/preview`` (Merlí S02E05).
@@ -353,6 +359,16 @@ PREVIEW_EPISODE = Episode(
     raw_title="T2xC5 - Els peripatètics", season_id="PUTEMP_2", season_number=2,
     episode_number=5, absolute_number=18, air_date="2016-10-17",
 )
+
+#: Sample film for the films preview.
+PREVIEW_FILM = Episode(
+    id=6409146, program_id=0, program_title="13 minuts per matar Hitler",
+    title="13 minuts per matar Hitler", raw_title="13 minuts per matar Hitler",
+    air_date="2026-11-01", kind="film", year=2015, tmdb_id=319337,
+)
+
+#: Films listed by ``GET /api/films`` without a query (newest first).
+FILMS_PAGE = 60
 
 
 # --------------------------------------------------------------------------- #
@@ -528,6 +544,16 @@ def validate_settings(current: Any, changes: dict[str, Any]) -> Any:
             message = str(exc)
             raise ValueError(message if validate_template is not None
                              else f"La plantilla de noms no és vàlida: {message}") from exc
+    if "movies_dir" in known and str(values.get("movies_dir") or "").strip():
+        movies = _expand_user(str(values["movies_dir"]).strip())
+        check("movies_dir", movies.is_absolute(), "La carpeta de pel·lícules ha de ser una ruta absoluta.")
+        check("movies_dir", not movies.is_file(),
+              f"La carpeta de pel·lícules no és vàlida: «{movies}» és un fitxer.")
+        new = dataclasses.replace(new, movies_dir=str(movies))
+    if "movie_template" in known:
+        from .naming import validate_movie_template  # lazy: sibling module
+
+        validate_movie_template(str(values["movie_template"]))
     if "api_key" in known and not str(values.get("api_key") or "").strip():
         new = dataclasses.replace(new, api_key=getattr(current, "api_key"))
     return new
@@ -840,7 +866,23 @@ def create_app(client: Optional[ClientLike] = None,
         if not query:
             return {"results": []}
         results = await _call(cl.search, query)
-        return {"results": jsonable(results)}
+        try:
+            films = await films_matching(query)
+        except HTTPException:        # the film catalogue is a bonus: keep the programmes
+            films = []
+        return {"results": jsonable(results), "films": jsonable(films)}
+
+    async def films_matching(query: str) -> list[Episode]:
+        """Films for ``query`` (newest when empty); [] if the client has no films."""
+        if query:
+            search_films = getattr(cl, "search_films", None)
+            return await _call(search_films, query) if callable(search_films) else []
+        films = getattr(cl, "films", None)
+        return (await _call(films))[:FILMS_PAGE] if callable(films) else []
+
+    @app.get("/api/films")
+    async def list_films(q: str = Query(default="", max_length=200)) -> dict[str, Any]:
+        return {"films": jsonable(await films_matching(q.strip()))}
 
     @app.post("/api/resolve")
     async def resolve(body: ResolveRequest) -> Any:
@@ -889,12 +931,41 @@ def create_app(client: Optional[ClientLike] = None,
         raise HTTPException(status_code=400,
                             detail="Cal indicar els episodis o el programa que vols descarregar.")
 
+    def identify_films(episodes: list[Episode]) -> None:
+        """Release year and TMDB/IMDb ids of the films (blocking; best effort).
+
+        Uses the Sonarr/Radarr metadata lookups (cached on disk). Without them,
+        or when TMDB does not know the film, it is saved without a year.
+        """
+        indexer = getattr(getattr(app.state, "arr", None), "indexer", None)
+        identify = getattr(indexer, "identify_film", None)
+        if not callable(identify):
+            return
+        for ep in episodes:
+            if not getattr(ep, "is_film", False) or ep.year:
+                continue
+            try:
+                info = identify(ep)
+            except Exception as exc:  # network trouble must not block the download
+                log.warning("No s'ha pogut identificar la pel·lícula %s a TMDB: %s", ep.id, exc)
+                continue
+            if info is not None:
+                ep.year, ep.tmdb_id, ep.imdb_id = info.year, info.tmdb_id, info.imdb_id or ""
+
+    def prepare_downloads(body: DownloadRequest) -> list[Episode]:
+        episodes = expand_episodes(body)
+        identify_films(episodes)
+        return episodes
+
     @app.post("/api/downloads")
     async def create_downloads(body: DownloadRequest) -> dict[str, Any]:
-        episodes = await _call(expand_episodes, body)
+        episodes = await _call(prepare_downloads, body)
         if not episodes:
             raise HTTPException(status_code=404, detail="No s'ha trobat cap episodi per descarregar.")
-        jobs = await run_in_threadpool(mgr.enqueue, episodes, quality=body.quality, category=body.category)
+        category = body.category
+        if all(getattr(ep, "is_film", False) for ep in episodes):
+            category = "movies"
+        jobs = await run_in_threadpool(mgr.enqueue, episodes, quality=body.quality, category=category)
         return {"jobs": jsonable(jobs), "requested": len(episodes)}
 
     @app.get("/api/downloads")
@@ -951,11 +1022,19 @@ def create_app(client: Optional[ClientLike] = None,
         """Render a sample path exactly as the downloader would (never 4xx for a bad template)."""
         from . import naming  # lazy: sibling module
 
-        template = body.filename_template
         root = (body.download_dir or "").strip() or str(store.get().download_dir)
         try:
-            naming.validate_template(template)
-            path = naming.episode_path(str(_expand_user(root)), PREVIEW_EPISODE, "mp4", template)
+            if body.kind == "film":
+                template = body.movie_template
+                movies = (body.movies_dir or "").strip()
+                movies_root = str(_expand_user(movies)) if movies else naming.movies_root(
+                    SimpleNamespace(download_dir=str(_expand_user(root))))
+                naming.validate_movie_template(template)
+                path = naming.movie_path(movies_root, PREVIEW_FILM, "mp4", template)
+            else:
+                template = body.filename_template
+                naming.validate_template(template)
+                path = naming.episode_path(str(_expand_user(root)), PREVIEW_EPISODE, "mp4", template)
         except ValueError as exc:
             return {"ok": False, "error": str(exc) or "La plantilla no és vàlida."}
         return {"ok": True, "path": path}

@@ -25,6 +25,7 @@ ENV_AUTH = "TRESDL_AUTH"
 ENV_PASSWORD = "TRESDL_PASSWORD"
 ENV_API_KEY = "TRESDL_API_KEY"
 ENV_DOWNLOAD_DIR = "TRESDL_DOWNLOAD_DIR"
+ENV_MOVIES_DIR = "TRESDL_MOVIES_DIR"
 ENV_ALLOWED_HOSTS = "TRESDL_ALLOWED_HOSTS"
 ENV_TRUST_PROXY = "TRESDL_TRUST_PROXY"
 ENV_FFMPEG = "TRESDL_FFMPEG"
@@ -37,6 +38,7 @@ LOOPBACK_NAMES: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 #: Settings fields that an environment variable can force (field -> variable).
 LOCKABLE_FIELDS: dict[str, str] = {
     "download_dir": ENV_DOWNLOAD_DIR,
+    "movies_dir": ENV_MOVIES_DIR,
     "api_key": ENV_API_KEY,
 }
 

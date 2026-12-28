@@ -35,6 +35,16 @@ Fallbacks (a filename never contains ``None``):
 Two different videos must never share an output path: callers that detect a
 clash use :func:`disambiguate` (``<stem> [<video id>].<ext>``), which is
 deterministic so ``skip_existing`` keeps working across runs.
+
+Films (``Episode.kind == "film"``) have their own folder and template, the
+layout Jellyfin and Radarr expect::
+
+    <movies dir>/<Title> (<Year>)/<Title> (<Year>).mp4
+
+with ``{title}``, ``{year}`` (release year, from TMDB), ``{date}`` and ``{id}``.
+When the year is unknown, ``{year}`` and the brackets or dash around it are
+left out (``<Title>/<Title>.mp4``): a wrong year would make Jellyfin pick
+another film. The movies folder defaults to ``<download dir>/Pel·lícules``.
 """
 from __future__ import annotations
 
@@ -56,6 +66,11 @@ PLACEHOLDERS = ("series", "season", "episode", "absolute", "title", "date", "id"
 #: A template must use at least one of these, or every episode of a season
 #: (or of a whole series) would render to the same file name.
 IDENTIFYING_PLACEHOLDERS = ("episode", "absolute", "title", "id")
+DEFAULT_MOVIE_TEMPLATE = "{title} ({year})/{title} ({year})"
+MOVIE_PLACEHOLDERS = ("title", "year", "date", "id")
+MOVIE_IDENTIFYING_PLACEHOLDERS = ("title", "id")
+#: Folder for films inside the download folder when ``movies_dir`` is empty.
+MOVIES_SUBDIR = "Pel·lícules"
 MAX_COMPONENT_LENGTH = 150
 AUDIO_DESCRIPTION_SUFFIX = " (Audiodescripció)"
 
@@ -69,6 +84,11 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _COLON = re.compile(r"\s*:\s*")
 _WHITESPACE = re.compile(r"\s+")
 _FORMATTER = string.Formatter()
+# "{year}" with the brackets, or the dash before it, that only make sense with a year.
+_YEAR_FIELD = re.compile(
+    r"\s*[(\[]\s*\{year(?:[:!][^}]*)?\}\s*[)\]]"
+    r"|(?:\s*[-–]\s*)?\{year(?:[:!][^}]*)?\}"
+)
 
 
 def sanitize(name: str) -> str:
@@ -139,6 +159,10 @@ def episode_path(root: str, ep: Episode, ext: str = "mp4", template: str | None 
         log.warning("Invalid filename template %r (%s); using the default one", template, exc)
         components = _render(_choose_template(DEFAULT_TEMPLATE, values), values)
 
+    return _join(root, components, ext)
+
+
+def _join(root: str, components: list[str], ext: str) -> str:
     root_path = Path(os.path.abspath(os.path.expanduser(root)))
     ext = ext.lstrip(".")
     if ext:
@@ -147,6 +171,56 @@ def episode_path(root: str, ep: Episode, ext: str = "mp4", template: str | None 
     if os.path.commonpath([str(root_path), str(final)]) != str(root_path) or final == root_path:
         raise ValueError("El camí de sortida queda fora de la carpeta de descàrregues.")
     return str(final)
+
+
+def validate_movie_template(template: str) -> None:
+    """Raise ``ValueError`` (Catalan message) if the film template cannot be rendered."""
+    if not isinstance(template, str) or not template.strip():
+        raise ValueError("La plantilla de nom de les pel·lícules és buida.")
+    try:
+        fields = _template_fields(template)
+        unknown = sorted(fields - set(MOVIE_PLACEHOLDERS))
+        if unknown:
+            raise ValueError(
+                "Camps desconeguts a la plantilla de pel·lícules: "
+                + ", ".join("{" + f + "}" for f in unknown)
+            )
+        if not fields & set(MOVIE_IDENTIFYING_PLACEHOLDERS):
+            raise ValueError("La plantilla de pel·lícules ha d'incloure {title} o {id}.")
+        for year in (2020, None):
+            sample = Episode(id=1, program_id=0, program_title="Pel·lícula", title="Pel·lícula",
+                             raw_title="Pel·lícula", air_date="2020-01-01", kind="film", year=year)
+            _render(_movie_template(template, sample), _movie_values(sample))
+    except ValueError:
+        raise
+    except (KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise ValueError(f"La plantilla de pel·lícules no és vàlida: {exc}") from exc
+
+
+def movie_path(root: str, ep: Episode, ext: str = "mp4", template: str | None = None) -> str:
+    """Return the absolute output path of the film ``ep`` below ``root``."""
+    template = template or DEFAULT_MOVIE_TEMPLATE
+    values = _movie_values(ep)
+    try:
+        components = _render(_movie_template(template, ep), values)
+    except (KeyError, IndexError, ValueError, TypeError, AttributeError) as exc:
+        log.warning("Invalid film template %r (%s); using the default one", template, exc)
+        components = _render(_movie_template(DEFAULT_MOVIE_TEMPLATE, ep), values)
+    return _join(root, components, ext)
+
+
+def movies_root(settings: Any) -> str:
+    """The films folder of ``settings``: ``movies_dir``, else ``<download dir>/Pel·lícules``."""
+    custom = str(getattr(settings, "movies_dir", "") or "").strip()
+    return custom or os.path.join(str(settings.download_dir), MOVIES_SUBDIR)
+
+
+def video_path(settings: Any, ep: Episode, ext: str = "mp4") -> str:
+    """Output path of ``ep`` under ``settings`` (film or episode layout)."""
+    if ep.kind == "film":
+        return movie_path(movies_root(settings), ep, ext,
+                          getattr(settings, "movie_template", None) or DEFAULT_MOVIE_TEMPLATE)
+    return episode_path(settings.download_dir, ep, ext, settings.filename_template)
 
 
 def series_dir(root: str, ep: Episode, template: str | None = None) -> str | None:
@@ -228,6 +302,20 @@ def _values(ep: Episode) -> dict[str, Any]:
         "date": ep.air_date or str(ep.id),
         "id": ep.id,
     }
+
+
+def _movie_values(ep: Episode) -> dict[str, Any]:
+    return {
+        "title": (ep.title or ep.raw_title or ep.program_title or "").strip() or f"Vídeo {ep.id}",
+        "year": ep.year,
+        "date": ep.air_date or str(ep.id),
+        "id": ep.id,
+    }
+
+
+def _movie_template(template: str, ep: Episode) -> str:
+    """``template`` without ``{year}`` (and its brackets) when the year is unknown."""
+    return template if ep.year else _YEAR_FIELD.sub("", template)
 
 
 def _choose_template(template: str, values: dict[str, Any]) -> str:

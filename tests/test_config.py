@@ -130,3 +130,14 @@ def test_updated_partial() -> None:
     s2 = s.updated({"quality": "1080", "max_parallel": "3", "unknown": 1, "api_key": ""})
     assert s2.quality == "1080" and s2.max_parallel == 3 and s2.api_key == s.api_key
     assert s.quality == "best"
+
+
+def test_film_settings() -> None:
+    from tresdl.naming import DEFAULT_MOVIE_TEMPLATE
+
+    s = Settings()
+    assert (s.movies_dir, s.movie_template) == ("", DEFAULT_MOVIE_TEMPLATE)    # films under download_dir
+    s = Settings.from_dict({"movies_dir": "  /media/pelis ", "movie_template": "{title} - {year}"})
+    assert (s.movies_dir, s.movie_template) == ("/media/pelis", "{title} - {year}")
+    bad = Settings.from_dict({"movies_dir": 5, "movie_template": "{series}"})
+    assert (bad.movies_dir, bad.movie_template) == ("", DEFAULT_MOVIE_TEMPLATE)

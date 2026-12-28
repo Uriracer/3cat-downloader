@@ -220,6 +220,16 @@ MERLI_EPISODES = [
     _episode_item(5552854, "T1xC3 - Maquiavel", 3, 3, 1, "28/09/2015 21:55:20"),
 ]
 
+#: The film catalogue (``format_contingut=PUF_PEL``).
+FILM_ITEMS = [
+    {"id": 6431444, "titol": "El que el dia deu a la nit", "durada": "02:35:28",
+     "data_emissio": "01/01/2026 15:37:00", "entradeta": "Una família de Barcelona.",
+     "imatges": [{"text": "https://img/nit169.jpg", "mida": "MASTER", "rel_name": "IMATGE_169"},
+                 {"text": "https://img/nit-poster.jpg", "mida": "MASTER", "rel_name": "IMG_POSTER"}]},
+    {"id": 6431900, "titol": "Moneyball", "durada": "02:07:41", "data_emissio": "24/12/2026 08:00:00",
+     "imatges": [{"text": "https://img/money169.jpg", "mida": "MASTER", "rel_name": "IMATGE_169"}]},
+]
+
 CATALOGUE = _wrap({"items": {"num": 3, "lletra": [
     {"valor": "D", "item": {"id": 3605, "nombonic": "dawson-creix", "titol": "Dawson creix",
                             "entradeta": "Sèrie", "tipologia": "PTVC_PROGRAMA"}},
@@ -282,6 +292,7 @@ class FakeApi:
         self.flaky: dict[str, int] = {}          # path -> number of 503s to emit first
         self.mpd = MPD_PLAIN
         self.episodes = list(MERLI_EPISODES)
+        self.films = list(FILM_ITEMS)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
@@ -309,7 +320,7 @@ class FakeApi:
                 items = [h for h in hits if "merl" in text]
                 return httpx.Response(200, json=_wrap({"items": {"num": len(items), "item": items}}))
             if path == "/videos":
-                eps = self.episodes
+                eps = self.films if q.get("format_contingut") == "PUF_PEL" else self.episodes
                 if q.get("temporada"):
                     eps = [e for e in eps if as_list(e.get("temporades"))
                            and as_list(e["temporades"])[0]["id"] == q["temporada"]]
@@ -483,6 +494,35 @@ def test_get_episode(client: ThreeCatClient) -> None:
     film = client.get_episode(6431444)
     assert film.program_id == 0 and film.program_title == "El que el dia deu a la nit"
     assert film.season_number is None and film.episode_number is None
+    assert ep.kind == "episode" and film.kind == "film"
+    # The film catalogue's pictures (with the portrait poster), media.jsp's length.
+    assert (film.image, film.poster) == ("https://img/nit169.jpg", "https://img/nit-poster.jpg")
+    assert film.duration_seconds == 9328 and film.description == "Una família de Barcelona."
+
+
+def test_film_not_in_the_catalogue_is_a_film_by_its_label(client: ThreeCatClient, fake: FakeApi) -> None:
+    fake.films = []
+    film = client.get_episode(6431444)
+    assert film.kind == "film" and film.program_title == "El que el dia deu a la nit" and film.poster is None
+
+
+def test_films_catalogue_and_search(client: ThreeCatClient) -> None:
+    films = client.films()
+    assert [f.title for f in films] == ["Moneyball", "El que el dia deu a la nit"]       # newest first
+    assert all(f.kind == "film" and f.program_id == 0 for f in films)
+    assert [f.title for f in client.search_films("moneybal")] == ["Moneyball"]         # typo tolerant
+    assert [f.title for f in client.search_films("el que el DIA")] == ["El que el dia deu a la nit"]
+    assert client.search_films("merli") == [] and client.search_films("  ") == []
+
+
+def test_resolve_search_includes_films(client: ThreeCatClient, fake: FakeApi) -> None:
+    result = client.resolve("Moneyball")
+    assert result["type"] == "search" and [f.id for f in result["films"]] == [6431900]
+    assert [p.title for p in client.resolve("Merlí")["results"]][:1] == ["Merlí"]
+    fake.flaky["/videos"] = 99                            # film catalogue down: programmes still found
+    client._films = []
+    found = client.resolve("Merlí")
+    assert found["films"] == [] and found["results"]
 
 
 def test_retries_transient_errors(client: ThreeCatClient, fake: FakeApi) -> None:
@@ -786,7 +826,7 @@ def test_live_film_resolution(live: ThreeCatClient) -> None:
     result = live.resolve("https://www.3cat.cat/tv3/sx3/panic/video/6432755/")
     assert result["type"] == "video"
     film = result["episode"]
-    assert film.id == 6432755 and film.program_id == 0 and film.title == "Pànic"
+    assert film.id == 6432755 and film.program_id == 0 and film.title == "Pànic" and film.kind == "film"
     assert film.duration_seconds and film.duration_seconds > 3600
 
 

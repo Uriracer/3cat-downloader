@@ -49,6 +49,7 @@ const JOB_FILTERS = {
 };
 
 const DEFAULT_TEMPLATE = '{series}/Season {season:02d}/{series} - S{season:02d}E{episode:02d} - {title}';
+const DEFAULT_MOVIE_TEMPLATE = '{title} ({year})/{title} ({year})';
 /** Same limits as the server (tresdl/config.py MAX_PARALLEL_LIMIT, server RESOLVE_MAX_LENGTH). */
 const MAX_PARALLEL_LIMIT = 8;
 const RESOLVE_MAX_LENGTH = 2000;
@@ -92,7 +93,7 @@ const state = {
 };
 
 /** Settings fields that an environment variable can force → variable name. */
-const LOCK_VARS = { download_dir: 'TRESDL_DOWNLOAD_DIR', api_key: 'TRESDL_API_KEY' };
+const LOCK_VARS = { download_dir: 'TRESDL_DOWNLOAD_DIR', movies_dir: 'TRESDL_MOVIES_DIR', api_key: 'TRESDL_API_KEY' };
 const MIN_PASSWORD = 8;
 
 // ---------------------------------------------------------------------------
@@ -178,6 +179,11 @@ function episodeCode(ep) {
 
 function episodeTitle(ep) {
   return ep.title || ep.raw_title || 'Sense títol';
+}
+
+/** "Títol (2015)" (the year is known once the film has been identified on TMDB). */
+function filmTitle(ep) {
+  return ep.year ? `${episodeTitle(ep)} (${ep.year})` : episodeTitle(ep);
 }
 
 /** ISO "YYYY-MM-DD" → "DD/MM/YYYY". */
@@ -411,8 +417,8 @@ function renderHome() {
 
 function renderWelcome() {
   const steps = [
-    ['1', 'Busca', "Enganxa l'enllaç d'una sèrie o d'un capítol de 3cat, o escriu-ne el nom."],
-    ['2', 'Tria', 'Escull tota la sèrie, una temporada o només els capítols que vulguis.'],
+    ['1', 'Busca', "Enganxa l'enllaç d'una sèrie, d'un capítol o d'una pel·lícula de 3cat, o escriu-ne el nom."],
+    ['2', 'Tria', 'Escull tota la sèrie, una temporada, només els capítols que vulguis o una pel·lícula.'],
     ['3', 'Descarrega', 'Segueix el progrés a «Descàrregues». Els vídeos es desen a la teva carpeta.'],
   ];
   return h('div', { class: 'welcome' },
@@ -425,7 +431,34 @@ function renderWelcome() {
       EXAMPLES.map((ex) => h('button', {
         type: 'button', class: 'chip', text: ex,
         onclick: () => { $('#resolve-input').value = ex; submitResolve(ex); },
-      }))));
+      })),
+      h('button', { type: 'button', class: 'chip chip-accent', text: 'Pel·lícules noves', onclick: openLatestFilms })));
+}
+
+/** Show the newest films on 3cat (GET /api/films). */
+async function openLatestFilms() {
+  const token = ++state.navToken;
+  const previous = state.home;
+  setHome({ kind: 'loading', message: 'Carregant les pel·lícules…' });
+  try {
+    const data = await api('films');
+    if (token !== state.navToken) return;
+    state.backStack = [];
+    setHome({ kind: 'results', query: '', latestFilms: true, results: [],
+      films: Array.isArray(data && data.films) ? data.films : [] });
+  } catch (err) {
+    if (token !== state.navToken) return;
+    showError(err, "No s'han pogut carregar les pel·lícules");
+    state.home = previous.kind === 'loading' ? { kind: 'welcome' } : previous;
+    renderHome();
+  }
+}
+
+/** Open a film (or any single video) from a list, keeping the list for "Tornar". */
+function openFilm(ep) {
+  state.navToken += 1;
+  if (state.home.kind !== 'loading' && state.home.kind !== 'welcome') state.backStack.push(state.home);
+  setHome({ kind: 'video', episode: ep, program: null });
 }
 
 async function submitResolve(rawText) {
@@ -451,7 +484,11 @@ async function submitResolve(rawText) {
     if (token !== state.navToken) return;
     state.backStack = [];
     if (result && result.type === 'search') {
-      setHome({ kind: 'results', query: text, results: Array.isArray(result.results) ? result.results : [] });
+      setHome({
+        kind: 'results', query: text,
+        results: Array.isArray(result.results) ? result.results : [],
+        films: Array.isArray(result.films) ? result.films : [],
+      });
     } else if (result && result.type === 'program' && result.program) {
       await openProgram(result.program.id, result.program, { pushHistory: false, token });
     } else if (result && result.type === 'video' && result.episode) {
@@ -471,14 +508,29 @@ async function submitResolve(rawText) {
 
 function renderResults(home) {
   const results = home.results;
-  const header = h('div', { class: 'section-header' },
-    h('h2', { text: results.length ? `Resultats per «${home.query}»` : 'Cap resultat' }),
-    results.length ? h('p', { class: 'muted', text: `${plural(results.length, 'programa', 'programes')}. Tria'n un per veure'n els capítols.` }) : null);
-  if (!results.length) {
-    return h('div', {}, header,
-      emptyState(`No s'ha trobat cap programa per «${home.query}».`,
-        "Prova amb un altre nom o enganxa directament l'enllaç de la sèrie des del web de 3cat."));
+  const films = home.films || [];
+  if (home.latestFilms) {
+    return h('div', {},
+      h('div', { class: 'section-header' },
+        h('h2', { text: 'Pel·lícules noves a 3cat' }),
+        h('p', { class: 'muted', text: films.length ? `${plural(films.length, 'pel·lícula', 'pel·lícules')}, de la més nova a la més antiga.` : '' })),
+      films.length ? filmGrid(films) : emptyState('Ara mateix no hi ha cap pel·lícula disponible.', ''));
   }
+  const total = results.length + films.length;
+  const found = [results.length ? plural(results.length, 'programa', 'programes') : null,
+    films.length ? plural(films.length, 'pel·lícula', 'pel·lícules') : null].filter(Boolean).join(' i ');
+  const header = h('div', { class: 'section-header' },
+    h('h2', { text: total ? `Resultats per «${home.query}»` : 'Cap resultat' }),
+    total ? h('p', { class: 'muted', text: `${found}. Tria'n un per veure'n els capítols o descarregar-lo.` }) : null);
+  if (!total) {
+    return h('div', {}, header,
+      emptyState(`No s'ha trobat cap programa ni pel·lícula per «${home.query}».`,
+        "Prova amb un altre nom o enganxa directament l'enllaç de la sèrie o la pel·lícula des del web de 3cat."));
+  }
+  const filmSection = films.length ? h('section', { class: 'film-section' },
+    results.length ? h('h3', { class: 'subsection-title', text: 'Pel·lícules' }) : null,
+    filmGrid(films)) : null;
+  if (!results.length) return h('div', {}, header, filmSection);
   const grid = h('ul', { class: 'program-grid' }, results.map((p) =>
     h('li', {},
       h('button', {
@@ -491,20 +543,44 @@ function renderResults(home) {
         h('span', { class: 'program-card-title', text: p.title }),
         p.description ? h('span', { class: 'program-card-desc', text: p.description }) : null,
         p.info ? h('span', { class: 'program-card-info', text: p.info }) : null)))));
-  return h('div', {}, header, grid);
+  return h('div', {}, header,
+    films.length ? h('h3', { class: 'subsection-title', text: 'Programes' }) : null,
+    grid, filmSection);
+}
+
+/** Cards of films; each opens the film's page. */
+function filmGrid(films) {
+  return h('ul', { class: 'program-grid' }, films.map((ep) => {
+    const meta = [formatDuration(ep.duration_seconds),
+      ep.air_date ? `A 3cat des del ${formatDate(ep.air_date)}` : null].filter(Boolean).join(' · ');
+    return h('li', {},
+      h('button', {
+        type: 'button', class: 'program-card',
+        'aria-label': `${episodeTitle(ep)}. Veure la pel·lícula`,
+        onclick: () => openFilm(ep),
+      },
+      imageOrPlaceholder(ep.image, '', 'program-card-img'),
+      h('span', { class: 'program-card-body' },
+        h('span', { class: 'program-card-title', text: episodeTitle(ep) }),
+        ep.description ? h('span', { class: 'program-card-desc', text: ep.description }) : null,
+        meta ? h('span', { class: 'program-card-info', text: meta }) : null)));
+  }));
 }
 
 function renderVideo(home) {
   const ep = home.episode;
+  const film = ep.kind === 'film';
   const program = home.program;
-  const programId = (program && program.id) || ep.program_id;
-  const seriesTitle = (program && program.title) || ep.program_title;
-  const meta = [episodeCode(ep), formatDate(ep.air_date), formatDuration(ep.duration_seconds)].filter((x) => x && x !== '—');
+  const programId = film ? 0 : (program && program.id) || ep.program_id;
+  const seriesTitle = film ? 'Pel·lícula' : (program && program.title) || ep.program_title;
+  const meta = film
+    ? [formatDuration(ep.duration_seconds), ep.air_date ? `A 3cat des del ${formatDate(ep.air_date)}` : null].filter(Boolean)
+    : [episodeCode(ep), formatDate(ep.air_date), formatDuration(ep.duration_seconds)].filter((x) => x && x !== '—');
   const downloadBtn = h('button', {
-    type: 'button', class: 'btn btn-primary btn-lg', text: 'Descarregar aquest capítol',
+    type: 'button', class: 'btn btn-primary btn-lg', text: film ? 'Descarregar la pel·lícula' : 'Descarregar aquest capítol',
     onclick: async () => {
       downloadBtn.disabled = true;
-      try { await enqueue({ episode_ids: [ep.id] }); } finally { downloadBtn.disabled = false; }
+      try { await enqueue({ episode_ids: [ep.id] }, { film }); } finally { downloadBtn.disabled = false; }
     },
   });
   return h('article', { class: 'video-view card' },
@@ -816,21 +892,24 @@ function normalise(text) {
 /**
  * POST /api/downloads with the current quality.
  * @param {{episode_ids?: number[], program_id?: number, season_ids?: string[]}} body
+ * @param {{film?: boolean}} [options] film: the messages talk about a film
  * @returns {Promise<any[] | null>} created jobs, or null on error
  */
-async function enqueue(body) {
+async function enqueue(body, { film = false } = {}) {
   try {
     const result = await api('downloads', { method: 'POST', body: { ...body, quality: state.quality } });
     const jobs = (result && Array.isArray(result.jobs)) ? result.jobs : [];
     for (const job of jobs) upsertJob(job, false);
     scheduleJobRender();
     if (jobs.length) {
-      toast(`${jobs.length === 1 ? "S'ha afegit" : "S'han afegit"} ${plural(jobs.length, 'capítol', 'capítols')} a la cua.`, {
+      const what = film ? 'la pel·lícula' : plural(jobs.length, 'capítol', 'capítols');
+      toast(`${jobs.length === 1 ? "S'ha afegit" : "S'han afegit"} ${what} a la cua.`, {
         kind: 'success',
         action: { label: 'Veure descàrregues', run: () => showView('downloads') },
       });
     } else {
-      toast('No hi ha res de nou per descarregar: aquests capítols ja són a la cua.', { kind: 'info' });
+      toast(film ? 'Aquesta pel·lícula ja és a la cua.'
+        : 'No hi ha res de nou per descarregar: aquests capítols ja són a la cua.', { kind: 'info' });
     }
     return jobs;
   } catch (err) {
@@ -894,6 +973,7 @@ function notifyFailure(job) {
 
 function jobTitle(job) {
   const ep = job.episode || {};
+  if (ep.kind === 'film') return filmTitle(ep);
   const code = episodeCode(ep);
   return [ep.program_title, code !== '—' ? code : null, episodeTitle(ep)].filter(Boolean).join(' · ');
 }
@@ -1050,9 +1130,10 @@ function updateJobRow(row, job) {
     refs.thumb.replaceChildren(imageOrPlaceholder(ep.image, '', 'job-thumb'));
   }
   row.el.dataset.status = status;
-  refs.series.textContent = ep.program_title || '';
-  const code = episodeCode(ep);
-  refs.title.textContent = code !== '—' ? `${code} · ${episodeTitle(ep)}` : episodeTitle(ep);
+  const film = ep.kind === 'film';
+  refs.series.textContent = film ? 'Pel·lícula' : ep.program_title || '';
+  const code = film ? '—' : episodeCode(ep);
+  refs.title.textContent = film ? filmTitle(ep) : code !== '—' ? `${code} · ${episodeTitle(ep)}` : episodeTitle(ep);
   refs.status.textContent = STATUS_LABELS[status] || status;
   refs.status.dataset.status = status;
 
@@ -1236,6 +1317,8 @@ function connectEvents() {
 const SETTINGS_FIELDS = [
   ['set-download-dir', 'download_dir', 'text'],
   ['set-template', 'filename_template', 'text'],
+  ['set-movies-dir', 'movies_dir', 'text'],
+  ['set-movie-template', 'movie_template', 'text'],
   ['set-parallel', 'max_parallel', 'int'],
   ['set-quality', 'quality', 'text'],
   ['set-subtitles', 'subtitles', 'bool'],
@@ -1385,6 +1468,10 @@ function fillSettingsForm(settings) {
   dirInput.readOnly = locked.has('download_dir');
   dirInput.classList.toggle('is-locked', locked.has('download_dir'));
   showLockHint('#download-dir-lock', locked.has('download_dir') ? LOCK_VARS.download_dir : null);
+  const moviesInput = /** @type {HTMLInputElement} */ ($('#set-movies-dir'));
+  moviesInput.readOnly = locked.has('movies_dir');
+  moviesInput.classList.toggle('is-locked', locked.has('movies_dir'));
+  showLockHint('#movies-dir-lock', locked.has('movies_dir') ? LOCK_VARS.movies_dir : null);
   showLockHint('#api-key-lock', locked.has('api_key') ? LOCK_VARS.api_key : null);
   onSettingsInput();
 }
@@ -1419,6 +1506,9 @@ function onSettingsInput() {
   embed.disabled = !values.subtitles;
   embed.closest('.check').classList.toggle('is-disabled', !values.subtitles);
 
+  const sep = values.download_dir.includes('\\') ? '\\' : '/';
+  $('#set-movies-dir').placeholder = values.download_dir
+    ? `${values.download_dir.replace(/[\\/]+$/, '')}${sep}Pel·lícules` : '';
   scheduleTemplatePreview(values);
   const dirty = isSettingsDirty();
   // A template problem never blocks saving: the server validates it (422 with
@@ -1436,18 +1526,22 @@ function onSettingsInput() {
 let previewTimer = 0;
 let previewSeq = 0;
 
-/** Ask the server for the example path (exactly what the downloader writes). */
+/** Ask the server for the example paths (exactly what the downloader writes). */
 function scheduleTemplatePreview(values) {
   clearTimeout(previewTimer);
-  const template = values.filename_template;
-  const downloadDir = values.download_dir;
-  previewTimer = setTimeout(() => renderTemplatePreview(template, downloadDir), PREVIEW_DELAY);
+  previewTimer = setTimeout(() => {
+    const seq = ++previewSeq;
+    renderTemplatePreview(seq, '#template-preview', '#set-template', values.filename_template,
+      { filename_template: values.filename_template, download_dir: values.download_dir || null });
+    renderTemplatePreview(seq, '#movie-template-preview', '#set-movie-template', values.movie_template,
+      { kind: 'film', movie_template: values.movie_template, download_dir: values.download_dir || null,
+        movies_dir: values.movies_dir || null });
+  }, PREVIEW_DELAY);
 }
 
-async function renderTemplatePreview(template, downloadDir) {
-  const out = $('#template-preview');
-  const input = $('#set-template');
-  const seq = ++previewSeq;
+async function renderTemplatePreview(seq, outSelector, inputSelector, template, body) {
+  const out = $(outSelector);
+  const input = $(inputSelector);
   const show = (text, ok) => {
     if (seq !== previewSeq) return;            // a newer edit is being previewed
     out.textContent = text;
@@ -1456,9 +1550,7 @@ async function renderTemplatePreview(template, downloadDir) {
   };
   if (!template) { show('La plantilla no pot estar buida.', false); return; }
   try {
-    const result = await api('naming/preview', {
-      method: 'POST', body: { filename_template: template, download_dir: downloadDir || null },
-    });
+    const result = await api('naming/preview', { method: 'POST', body });
     if (result && result.ok) show(result.path, true);
     else show((result && result.error) || 'La plantilla no és vàlida.', false);
   } catch (err) {
@@ -1543,6 +1635,10 @@ function wireStaticUi() {
     openFolder(null);
   });
   $('#set-template-reset').addEventListener('click', () => { $('#set-template').value = DEFAULT_TEMPLATE; onSettingsInput(); });
+  $('#set-movie-template-reset').addEventListener('click', () => {
+    $('#set-movie-template').value = DEFAULT_MOVIE_TEMPLATE;
+    onSettingsInput();
+  });
   $('#set-copy-key').addEventListener('click', copyApiKey);
   $('#mappings-form').addEventListener('submit', searchMappingTarget);
   $('#map-kind').addEventListener('change', onMappingKind);

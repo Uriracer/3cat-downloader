@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import difflib
 import html
+import logging
 import re
 import threading
 import time
@@ -35,6 +36,8 @@ from urllib.parse import urlparse
 import httpx
 
 from .models import Episode, MediaInfo, MediaSource, Program, Season, Subtitle
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "ThreeCatError",
@@ -119,6 +122,9 @@ _GENERIC_PROGRAMME_LABELS = {
     "pellicula", "pellicules", "la gran pellicula", "miniserie", "telefilm",
     "documental", "film", "cinema",
 }
+
+#: ``programa`` values that mark a video as a film (media.jsp says "Pel·lícula").
+_FILM_LABELS = {"pellicula", "pellicules", "la gran pellicula", "telefilm", "film", "cinema"}
 
 _TITLE_PREFIX_RES = (
     # "T1xC1 - Els peripatètics", "T2 x C13: ..."
@@ -304,6 +310,16 @@ def pick_image(images: Any) -> Optional[str]:
 
     best = max(entries, key=score)
     return best.get("text") or best.get("url")
+
+
+def pick_poster(images: Any) -> Optional[str]:
+    """The portrait picture (``IMG_POSTER``) of an API image list, if any."""
+    for entry in as_list(images):
+        if isinstance(entry, dict) and str(entry.get("rel_name") or "").upper() == "IMG_POSTER":
+            url = entry.get("text") or entry.get("url")
+            if url:
+                return url
+    return None
 
 
 def rewrite_cdn_url(url: str) -> str:
@@ -812,6 +828,7 @@ class ThreeCatClient:
             duration_seconds=parse_duration(item.get("durada")),
             description=clean_text(item.get("entradeta") or item.get("entradeta_promo")),
             image=pick_image(item.get("imatges")),
+            poster=pick_poster(item.get("imatges")),
         )
 
     def list_episodes(self, program_id: int, season_id: str | None = None,
@@ -902,11 +919,33 @@ class ThreeCatClient:
             ep.program_id = 0
             ep.program_title = ep.title or ep.raw_title
             ep.season_id, ep.season_number, ep.episode_number = "", None, None
+            ep.kind = "film"
             films.append(ep)
         films.sort(key=lambda e: e.air_date or "", reverse=True)
         with self._lock:
             self._films, self._films_at = films, time.monotonic()
         return list(films)
+
+    def search_films(self, query: str, limit: int = 30) -> list[Episode]:
+        """Films whose title matches ``query`` (accent-insensitive, typo tolerant), best first."""
+        norm_q = normalize_for_search(query)
+        if not norm_q or limit <= 0:
+            return []
+        scored = []
+        for order, film in enumerate(self.films()):
+            s = _match_score(norm_q, normalize_for_search(film.title))
+            if s >= 50:
+                scored.append((-s, order, film))
+        scored.sort(key=lambda t: (t[0], t[1]))
+        return [f for _, _, f in scored[:limit]]
+
+    def _catalogue_film(self, video_id: int) -> Episode | None:
+        """The film catalogue's copy of ``video_id`` (None if it is not a film or 3cat fails)."""
+        try:
+            return next((f for f in self.films() if f.id == video_id), None)
+        except ThreeCatError as exc:
+            log.info("No s'ha pogut consultar el catàleg de pel·lícules: %s", exc)
+            return None
 
     def recent_episodes(self, limit: int = 200) -> list[Episode]:
         """Latest full episodes published on 3cat (all programmes); cached briefly."""
@@ -1114,7 +1153,7 @@ class ThreeCatClient:
                 # Extra of a programme with seasons: same rule as list_episodes.
                 season_number = 0
 
-        return Episode(
+        episode = Episode(
             id=_to_int(info.get("id")) or int(video_id),
             program_id=program_id,
             program_title=program_title,
@@ -1130,6 +1169,19 @@ class ThreeCatClient:
             description=clean_text(info.get("descripcio")),
             image=pick_image(data.get("imatges")),
         )
+        if _positive(info.get("programa_id")):
+            return episode                      # an episode of a programme
+        film = self._catalogue_film(episode.id)
+        if film is not None:
+            # The catalogue has the bigger pictures; media.jsp the longer description.
+            film = replace(film, description=episode.description or film.description,
+                           duration_seconds=episode.duration_seconds or film.duration_seconds)
+            return film
+        if not has_marker and normalize_for_search(programa) in _FILM_LABELS:
+            episode.kind = "film"
+            episode.program_id, episode.program_title = 0, episode.title
+            episode.season_id, episode.season_number, episode.episode_number = "", None, None
+        return episode
 
     # ----------------------------------------------------------------- resolve
     def _resolve_video(self, video_id: int) -> dict:
@@ -1149,11 +1201,11 @@ class ThreeCatClient:
 
             {"type": "program", "program": Program}
             {"type": "video", "episode": Episode, "program": Program | None}
-            {"type": "search", "results": list[Program]}
+            {"type": "search", "results": list[Program], "films": list[Episode]}
         """
         text = (text or "").strip()
         if not text:
-            return {"type": "search", "results": []}
+            return {"type": "search", "results": [], "films": []}
 
         parsed = parse_url(text)
         if parsed is not None:
@@ -1164,7 +1216,7 @@ class ThreeCatClient:
                 if program is not None:
                     return {"type": "program", "program": program}
             query = parsed.slugs[0].replace("-", " ") if parsed.slugs else ""
-            return {"type": "search", "results": self.search(query) if query else []}
+            return self._search_all(query)
 
         if text.isdigit():
             number = int(text)
@@ -1176,9 +1228,21 @@ class ThreeCatClient:
                 return {"type": "program", "program": self.get_program(number)}
             except ThreeCatNotFound:
                 pass
-            return {"type": "search", "results": self.search(text)}
+            return self._search_all(text)
 
         program = self.program_by_slug(text) if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+", text) else None
         if program is not None:
             return {"type": "program", "program": program}
-        return {"type": "search", "results": self.search(text)}
+        return self._search_all(text)
+
+    def _search_all(self, query: str) -> dict:
+        """Programmes and films matching ``query`` (films are best effort)."""
+        if not query:
+            return {"type": "search", "results": [], "films": []}
+        programmes = self.search(query)
+        try:
+            films = self.search_films(query)
+        except ThreeCatError as exc:
+            log.info("No s'han pogut cercar les pel·lícules: %s", exc)
+            films = []
+        return {"type": "search", "results": programmes, "films": films}

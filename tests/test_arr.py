@@ -575,3 +575,66 @@ def test_addurl(arr) -> None:
     link = items(newznab(http, t="tvsearch", q="Merlí", season="2", ep="1"))[0]["link"]
     data = sab(http, "addurl", name=link, cat="tv")
     assert data["status"] is True and manager.calls[-1][0][0].id == 3
+
+
+# --------------------------------------------------------------------------- films downloaded from the page
+
+ALTA_COSTURA = {
+    "https://api.radarr.video/v1/search?q=Alta costura": [
+        {"TmdbId": 96883, "Title": "Haute Couture", "Year": 1954, "Runtime": 89},
+        {"TmdbId": 1, "Title": "Couture", "Year": 2030, "Runtime": 96},          # after the broadcast
+        {"TmdbId": 2, "Title": "Alta moda", "Year": 2021, "Runtime": 96},        # another title
+        {"TmdbId": 719463, "Title": "Haute Couture", "Year": 2021, "Runtime": 96}],
+    "https://api.radarr.video/v1/movie/96883": {
+        "TmdbId": 96883, "Title": "Haute Couture", "Year": 1954,
+        "Translations": [{"Title": "Alta costura", "Language": "es"}]},
+    "https://api.radarr.video/v1/movie/2": {"TmdbId": 2, "Title": "Alta moda", "Year": 2021},
+    "https://api.radarr.video/v1/movie/719463": {
+        "TmdbId": 719463, "ImdbId": "tt12345", "Title": "Haute Couture", "Year": 2021,
+        "Translations": [{"Title": "Alta costura", "Language": "ca"}]},
+    "https://api.radarr.video/v1/search?q=Wolfgang (extraordinari)": [
+        {"TmdbId": 5, "Title": "Wolfgang", "Year": 2025}],
+    "https://api.radarr.video/v1/movie/5": {"TmdbId": 5, "Title": "Wolfgang", "Year": 2025},
+}
+
+
+def film(title: str, minutes: int = 96, aired: str = "2026-12-11") -> Episode:
+    return Episode(id=70, program_id=0, program_title=title, title=title, raw_title=title,
+                   air_date=aired, duration_seconds=minutes * 60, kind="film")
+
+
+def test_identify_film_by_title_year_and_length(tmp_path: Path) -> None:
+    from tresdl.arr.lookup import SeriesLookup
+
+    fetch = lambda url, params: copy.deepcopy(  # noqa: E731
+        {**TVMAZE, **ALTA_COSTURA}.get(url + ("?" + "&".join(f"{k}={v}" for k, v in params.items()) if params else "")))
+    mappings = MappingStore(tmp_path)
+    indexer = Indexer(Client(), SeriesLookup(fetch=fetch, background=False), mappings)
+    info = indexer.identify_film(film("Alta costura"))
+    assert (info.tmdb_id, info.year, info.imdb_id) == (719463, 2021, "tt12345")     # 96 min, like 3cat's
+    old = indexer.identify_film(film("Alta costura", minutes=89))
+    assert (old.tmdb_id, old.year) == (96883, 1954)
+    assert indexer.identify_film(film("Alta costura", aired="1950-01-01")) is None     # all released later
+    assert indexer.identify_film(film("Una que no hi és")) is None
+    assert indexer.identify_film(film("Wolfgang (extraordinari)")).year == 2025        # "(...)" ignored
+    mappings.add(Mapping("movie", "Alta costura", 319337))                             # manual wins
+    assert indexer.identify_film(film("Alta costura")).year == 2015
+
+
+def test_page_downloads_of_films_get_their_year(arr, monkeypatch) -> None:
+    search = {"https://api.radarr.video/v1/search?q=13 minuts per matar Hitler": [
+        {"TmdbId": 319337, "Title": "13 Minutes", "Year": 2015, "Runtime": 114}]}
+    monkeypatch.setattr(arr["app"].state.arr.indexer._lookup, "_fetch", lambda url, params: search.get(
+        url + "?" + "&".join(f"{k}={v}" for k, v in params.items())) if params else fake_fetch(url, params))
+    client = arr["client"]
+    original = client.get_episode
+    monkeypatch.setattr(client, "get_episode", lambda vid: Episode(**{**original(vid).to_dict(),
+                                                                      "kind": "film" if vid == 51 else "episode"}))
+    r = arr["http"].post("/api/downloads", json={"episode_ids": [51]})
+    assert r.status_code == 200, r.text
+    job = r.json()["jobs"][0]
+    assert job["category"] == "movies"
+    assert (job["episode"]["year"], job["episode"]["tmdb_id"], job["episode"]["imdb_id"]) == (2015, 319337, "tt1708135")
+    # An episode is left alone.
+    r = arr["http"].post("/api/downloads", json={"episode_ids": [MERLI[0].id]})
+    assert r.json()["jobs"][0]["category"] == "tv"

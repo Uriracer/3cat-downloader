@@ -2,6 +2,24 @@
 
 Format basat en [Keep a Changelog](https://keepachangelog.com/ca/1.1.0/); versions [SemVer](https://semver.org/lang/ca/).
 
+## [0.6.0] - 2026-12-28
+
+### Afegit
+- **Pel·lícules des de la pàgina**: la cerca també troba les pel·lícules de 3cat, i un botó
+  mostra les més noves. Es poden baixar des de la seva fitxa o enganxant-ne l'enllaç.
+- Les pel·lícules es desen a part, com les vol Jellyfin:
+  `Pel·lícules/Títol (2015)/Títol (2015).mp4`. La carpeta (`TRESDL_MOVIES_DIR`) i la
+  plantilla del nom es poden canviar a Configuració.
+- L'any és el d'estrena, de TMDB: es fa servir només si un dels títols de TMDB és el de 3cat,
+  i la durada desfà els empats (*Alta costura* de 1954 o de 2021). Si no es troba, el nom va
+  sense any.
+- Per a Jellyfin, les pel·lícules porten un `.nfo` de pel·lícula amb els identificadors de
+  TMDB i IMDb, el pòster vertical de 3cat i la imatge 16:9 com a fons.
+
+### Corregit
+- Una pel·lícula baixada enganxant-ne l'enllaç ja no es desa com un capítol especial d'una
+  sèrie (`Títol/Specials/…`) amb un `tvshow.nfo`.
+
 ## [0.5.0] - 2026-11-03
 
 ### Afegit

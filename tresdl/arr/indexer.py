@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 
 HEIGHT_CACHE_TTL = 6 * 3600.0
 MAX_RESULTS = 200
+MAX_FILM_CANDIDATES = 5    # TMDB hits checked to find the year of a film downloaded from the page
 _YEAR_RE = re.compile(r"\s*[\(\[]?((?:19|20)\d{2})[\)\]]?\s*$")
 
 normalize = rl.normalize
@@ -304,6 +305,40 @@ class Indexer:
         """3cat films of a TMDB film: the user's correspondences, then its titles."""
         manual = self._mappings.titles("movie", (info.tmdb_id if info else None) or tmdb_id)
         return self.films_named(manual + (info.names if info else []))
+
+    def identify_film(self, film: Episode) -> Optional[MovieNames]:
+        """The TMDB film a 3cat film is (for its year and ids), or None if unsure.
+
+        A manual correspondence wins. Otherwise Radarr's title search (it knows
+        the Catalan titles) is checked: a hit counts only if one of its titles
+        is the 3cat title and it was released before 3cat broadcast it. Films
+        with the same title ("Alta costura", 1954 and 2021) are told apart by
+        their length: the hits closest to 3cat's duration are checked first.
+        """
+        titles = [t for t in dict.fromkeys([film.title, film.program_title]) if t]
+        for title in titles:
+            tmdb_id = self._mappings.remote_id("movie", title)
+            if tmdb_id:
+                return self._lookup.movie(tmdb_id=tmdb_id) or MovieNames(tmdb_id=tmdb_id)
+        wanted = {normalize(t) for t in titles}
+        wanted |= {normalize(re.sub(r"\s*\([^)]*\)\s*$", "", t)) for t in titles}  # "Wolfgang (extraordinari)"
+        wanted.discard("")
+        aired = int(film.air_date[:4]) if film.air_date and film.air_date[:4].isdigit() else None
+        minutes = film.duration_seconds / 60 if film.duration_seconds else None
+
+        def distance(hit: Any) -> float:
+            if not (minutes and hit.runtime):
+                return float("inf")
+            return abs(hit.runtime - minutes)
+
+        for title in titles:
+            hits = [h for h in self._lookup.movie_search(title)[:MAX_FILM_CANDIDATES]
+                    if not (aired and h.year and h.year > aired)]
+            for hit in sorted(hits, key=distance):        # stable: Radarr's order breaks ties
+                info = self._lookup.movie(tmdb_id=hit.tmdb_id)
+                if info and wanted & {normalize(n) for n in [info.title, *info.names]}:
+                    return info
+        return None
 
     def movie_search(self, query: str, tmdb_id: Optional[int] = None,
                      imdb_id: Optional[str] = None) -> list[Release]:

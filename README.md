@@ -6,6 +6,8 @@ a casa (Docker, Raspberry Pi, Proxmox) al costat de Jellyfin, Sonarr i Radarr.
 
 - Enganxa un enllaç de 3cat o cerca pel nom de la sèrie.
 - Tria la sèrie sencera, unes temporades o capítols solts.
+- **Pel·lícules**: es troben a la mateixa cerca i es desen a part, a punt per a Jellyfin:
+  `Pel·lícules/Títol (2015)/Títol (2015).mp4`, amb l'any d'estrena de TMDB.
 - Cua de descàrregues en directe, amb cancel·lació, reintents i represa després d'un reinici.
 - Millor qualitat disponible (fins a 1080p), subtítols en català i audiodescripció opcional.
 - Fitxers a punt per a Jellyfin i Sonarr: `Sèrie/Season 01/Sèrie - S01E01 - Títol.mp4`, amb

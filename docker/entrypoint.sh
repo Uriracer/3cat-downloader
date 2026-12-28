@@ -43,9 +43,21 @@ chown -R "$PUID:$PGID" "$DATA_DIR"
 if [ -z "$(ls -A "$DOWNLOAD_DIR" 2>/dev/null)" ]; then
     chown "$PUID:$PGID" "$DOWNLOAD_DIR" 2>/dev/null || true
 fi
-if ! setpriv --reuid="$PUID" --regid="$PGID" --init-groups test -w "$DOWNLOAD_DIR"; then
-    log "ATENCIÓ: l'usuari $PUID:$PGID no pot escriure a $DOWNLOAD_DIR."
-    log "Revisa els permisos de la carpeta de l'amfitrió o ajusta PUID/PGID."
+check_writable() {
+    if ! setpriv --reuid="$PUID" --regid="$PGID" --init-groups test -w "$1"; then
+        log "ATENCIÓ: l'usuari $PUID:$PGID no pot escriure a $1."
+        log "Revisa els permisos de la carpeta de l'amfitrió o ajusta PUID/PGID."
+    fi
+}
+check_writable "$DOWNLOAD_DIR"
+# Optional separate folder for films (e.g. the Jellyfin/Radarr movies library).
+MOVIES_DIR="${TRESDL_MOVIES_DIR:-}"
+if [ -n "$MOVIES_DIR" ]; then
+    mkdir -p "$MOVIES_DIR"
+    if [ -z "$(ls -A "$MOVIES_DIR" 2>/dev/null)" ]; then
+        chown "$PUID:$PGID" "$MOVIES_DIR" 2>/dev/null || true
+    fi
+    check_writable "$MOVIES_DIR"
 fi
 
 log "Executant com a $PUID:$PGID (umask $UMASK)"

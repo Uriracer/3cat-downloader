@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Mapping
 
-from .naming import DEFAULT_TEMPLATE, validate_template
+from .naming import DEFAULT_MOVIE_TEMPLATE, DEFAULT_TEMPLATE, validate_movie_template, validate_template
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +53,9 @@ class Settings:
     #: .nfo and pictures for Jellyfin next to the videos (see tresdl/metadata.py).
     metadata_files: bool = True
     filename_template: str = DEFAULT_TEMPLATE
+    #: Folder for films; empty = "<download_dir>/Pel·lícules" (see naming.movies_root).
+    movies_dir: str = ""
+    movie_template: str = DEFAULT_MOVIE_TEMPLATE
     server_port: int = 8765
     api_key: str = field(default_factory=_new_api_key)  # for future *arr integration
     #: Login password for server mode (see tresdl/auth.py); never sent to clients.
@@ -110,6 +113,13 @@ def _coerce(name: str, value: Any, default: Any) -> Any:
                 return default
             validate_template(value)
             return value
+        if name == "movie_template":
+            if not isinstance(value, str):
+                return default
+            validate_movie_template(value)
+            return value
+        if name == "movies_dir":
+            return value.strip() if isinstance(value, str) else default
         if name == "api_key":
             return value.strip() if isinstance(value, str) and value.strip() else _new_api_key()
         if name == "password_hash":

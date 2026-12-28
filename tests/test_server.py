@@ -48,10 +48,15 @@ def make_episode(vid: int, season: int, number: int) -> Episode:
 EPISODES = [make_episode(100 + i, 1, i + 1) for i in range(3)] + [make_episode(200 + i, 2, i + 1) for i in range(2)]
 
 
+FILM = Episode(id=6431900, program_id=0, program_title="Moneyball", title="Moneyball",
+               raw_title="Moneyball", air_date="2026-12-24", kind="film")
+
+
 class FakeClient:
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
         self.fail_with: Optional[Exception] = None
+        self.films_fail = False
 
     def _check(self) -> None:
         if self.fail_with is not None:
@@ -94,6 +99,15 @@ class FakeClient:
         self.calls.append(("get_episode", video_id))
         self._check()
         return Episode(id=video_id, program_id=0, program_title="Solt", title="Vídeo", raw_title="Vídeo")
+
+    def films(self, force: bool = False) -> list[Episode]:
+        return [FILM]
+
+    def search_films(self, query: str, limit: int = 30) -> list[Episode]:
+        self.calls.append(("search_films", query))
+        if self.films_fail:
+            raise ThreeCatError("Catàleg de pel·lícules caigut", status_code=503)
+        return [FILM] if "money" in query.lower() else []
 
     def resolve(self, text: str) -> dict:
         self._check()
@@ -185,6 +199,8 @@ class FakeSettings:
     audio_description: bool = False
     skip_existing: bool = True
     filename_template: str = "{series}/Season {season:02d}/{series} - S{season:02d}E{episode:02d} - {title}"
+    movies_dir: str = ""
+    movie_template: str = "{title} ({year})/{title} ({year})"
     server_port: int = 8765
     api_key: str = "abc123"
 
@@ -248,7 +264,18 @@ def test_search(env) -> None:
     assert http.get("/api/search", params={"q": "  "}).json() == {"results": []}
     r = http.get("/api/search", params={"q": "merli"})
     assert r.status_code == 200
-    assert r.json()["results"][0]["slug"] == "merli"
+    assert r.json()["results"][0]["slug"] == "merli" and r.json()["films"] == []
+
+
+def test_search_and_list_films(env) -> None:
+    http = env["http"]
+    data = http.get("/api/search", params={"q": "Moneyball"}).json()
+    assert [f["title"] for f in data["films"]] == ["Moneyball"] and data["films"][0]["kind"] == "film"
+    assert [f["id"] for f in http.get("/api/films").json()["films"]] == [FILM.id]          # newest films
+    assert http.get("/api/films", params={"q": "res"}).json() == {"films": []}
+    env["client"].films_fail = True                     # films are a bonus: programmes still come back
+    data = http.get("/api/search", params={"q": "money"}).json()
+    assert data["films"] == [] and data["results"]
 
 
 def test_resolve_serialises_models(env) -> None:
@@ -655,3 +682,30 @@ def test_naming_preview_matches_backend(env) -> None:
     assert r.status_code == 200 and r.json()["ok"] is False and "nope" in r.json()["error"]
     r = http.post("/api/naming/preview", json={"filename_template": "{series}/{series} {season}"})
     assert r.json()["ok"] is False
+
+
+def test_naming_preview_of_films(env, tmp_path: Path) -> None:
+    from tresdl import naming
+
+    http, downloads = env["http"], env["downloads"]
+    r = http.post("/api/naming/preview", json={"kind": "film", "movie_template": naming.DEFAULT_MOVIE_TEMPLATE})
+    assert r.json() == {"ok": True, "path": str(downloads / naming.MOVIES_SUBDIR / "13 minuts per matar Hitler (2015)"
+                                                / "13 minuts per matar Hitler (2015).mp4")}
+    pelis = tmp_path / "Pelis"
+    r = http.post("/api/naming/preview", json={"kind": "film", "movie_template": "{title}", "movies_dir": str(pelis)})
+    assert r.json()["path"] == str(pelis / "13 minuts per matar Hitler.mp4")
+    r = http.post("/api/naming/preview", json={"kind": "film", "movie_template": "{series}"})
+    assert r.json()["ok"] is False and "series" in r.json()["error"]
+
+
+def test_films_settings(env, tmp_path: Path, monkeypatch) -> None:
+    http = env["http"]
+    pelis = str(tmp_path / "Pelis")
+    data = http.put("/api/settings", json={"movies_dir": pelis, "movie_template": "{title} [{year}]"}).json()
+    assert (data["movies_dir"], data["movie_template"]) == (pelis, "{title} [{year}]")
+    assert http.put("/api/settings", json={"movies_dir": ""}).json()["movies_dir"] == ""   # back to the default
+    for bad in ({"movies_dir": "relatiu"}, {"movie_template": "{year}"}, {"movie_template": "{title"}):
+        r = http.put("/api/settings", json=bad)
+        assert r.status_code == 422 and isinstance(r.json()["detail"], str), bad
+    monkeypatch.setenv("TRESDL_MOVIES_DIR", pelis)
+    assert server.env_overrides()["movies_dir"] == pelis

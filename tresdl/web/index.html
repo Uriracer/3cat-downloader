@@ -139,6 +139,31 @@
             <span class="preview-label">Exemple:</span>
             <code id="template-preview" class="preview-value"></code>
           </div>
+
+          <label for="set-movies-dir">Carpeta de pel·lícules</label>
+          <input id="set-movies-dir" name="movies_dir" type="text" spellcheck="false"
+                 aria-describedby="movies-dir-help">
+          <p id="movies-dir-help" class="help">
+            Si la deixes buida, les pel·lícules es desen a la subcarpeta <code>Pel·lícules</code> de la
+            carpeta de descàrrega. Per a Jellyfin, posa-hi la carpeta de la biblioteca de pel·lícules.
+          </p>
+          <p id="movies-dir-lock" class="help lock-hint" hidden></p>
+
+          <label for="set-movie-template">Plantilla de nom de les pel·lícules</label>
+          <div class="field-row">
+            <input id="set-movie-template" name="movie_template" type="text" spellcheck="false" required
+                   aria-describedby="movie-template-help movie-template-preview">
+            <button type="button" id="set-movie-template-reset" class="btn">Restableix</button>
+          </div>
+          <p id="movie-template-help" class="help">
+            Camps disponibles: <code>{title}</code>, <code>{year}</code> (any d'estrena, de TMDB),
+            <code>{date}</code> (data d'emissió a 3cat) i <code>{id}</code>. Si no se sap l'any,
+            <code>{year}</code> i els parèntesis que l'envolten no s'escriuen.
+          </p>
+          <div class="preview" aria-live="polite">
+            <span class="preview-label">Exemple:</span>
+            <code id="movie-template-preview" class="preview-value"></code>
+          </div>
         </fieldset>
 
         <fieldset class="card">

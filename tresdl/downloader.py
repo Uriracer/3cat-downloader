@@ -430,7 +430,7 @@ class DownloadManager:
         name across runs and ``skip_existing`` keeps working.
         """
         try:
-            path = naming.episode_path(settings.download_dir, ep, "mp4", settings.filename_template)
+            path = naming.video_path(settings, ep)
         except ValueError:
             return None
         if unique:
@@ -483,8 +483,7 @@ class DownloadManager:
         bases = [str(b) for b in kept]
         settings = self._settings()
         try:
-            out_dir = Path(job.target or naming.episode_path(
-                settings.download_dir, job.episode, "mp4", settings.filename_template)).parent
+            out_dir = Path(job.target or naming.video_path(settings, job.episode)).parent
             bases.append(str(out_dir / f"{TEMP_PREFIX}{job.id[:12]}"))
         except ValueError:
             pass
@@ -806,9 +805,7 @@ class DownloadManager:
                 with self._lock:
                     self._claims[job_id] = os.path.normcase(output)
             else:
-                output = self._claim_output(job_id, ep, naming.episode_path(
-                    settings.download_dir, ep, "mp4", settings.filename_template
-                ))
+                output = self._claim_output(job_id, ep, naming.video_path(settings, ep))
             if settings.skip_existing and os.path.exists(output):
                 self._finalize(job_id, control, JobStatus.SKIPPED, output_path=output)
                 return
@@ -893,6 +890,9 @@ class DownloadManager:
     def _write_metadata(self, ep: Episode, output: str, settings: Settings) -> None:
         """``.nfo`` files and pictures for Jellyfin; a problem never fails the download."""
         try:
+            if ep.is_film:
+                metadata.write_movie_metadata(output, ep, fetch_image=self.fetch_image)
+                return
             folder = naming.series_dir(settings.download_dir, ep, settings.filename_template)
             program = None
             if folder and ep.program_id and not all(

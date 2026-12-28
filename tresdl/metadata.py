@@ -9,6 +9,15 @@ title, description, date and pictures::
     <Series>/Season 01/<video>.nfo            episode title, numbers, date, description
     <Series>/Season 01/<video>-thumb.jpg      episode picture
 
+Films get Jellyfin's movie layout instead (no ``tvshow.nfo``)::
+
+    <Film (Year)>/<video>.nfo                 title, year, description, TMDB/IMDb ids
+    <Film (Year)>/<video>-poster.jpg          portrait picture
+    <Film (Year)>/<video>-fanart.jpg          16:9 picture
+
+With the TMDB id in the ``.nfo`` Jellyfin identifies the film exactly and can
+complete it (cast, ratings...) from TMDB.
+
 Existing files are never overwritten (the user, Jellyfin or another tool may
 have edited them). Jellyfin reads ``.nfo`` files with its default library
 settings (metadata reader "Nfo"); what they don't say, it can still look up
@@ -83,6 +92,24 @@ def episode_nfo(ep: Episode) -> bytes:
     return _xml(root)
 
 
+def movie_nfo(ep: Episode) -> bytes:
+    """``<movie>`` for Jellyfin's movie libraries."""
+    root = ET.Element("movie")
+    _add(root, "title", (ep.title or ep.raw_title or "").strip())
+    _add(root, "year", ep.year)
+    _add(root, "plot", ep.description.strip())
+    if ep.duration_seconds:
+        _add(root, "runtime", max(1, round(ep.duration_seconds / 60)))
+    if ep.tmdb_id:
+        _add(root, "uniqueid", ep.tmdb_id, type="tmdb", default="true")
+        _add(root, "tmdbid", ep.tmdb_id)
+    if ep.imdb_id:
+        _add(root, "uniqueid", ep.imdb_id, type="imdb")
+        _add(root, "imdbid", ep.imdb_id)
+    _add(root, "uniqueid", ep.id, type="3cat", **({} if ep.tmdb_id else {"default": "true"}))
+    return _xml(root)
+
+
 def series_nfo(title: str, description: str = "", program_id: Optional[int] = None) -> bytes:
     root = ET.Element("tvshow")
     _add(root, "title", title)
@@ -108,6 +135,36 @@ def _write_new(path: Path, data: bytes) -> bool:
     return True
 
 
+def _picture_writer(fetch: FetchImage, written: list[str]) -> Callable[[Optional[str], Path], None]:
+    def picture(url: Optional[str], target: Path) -> None:
+        if not url or not url.startswith(("http://", "https://")) or target.exists():
+            return
+        try:
+            if _write_new(target, fetch(url)):
+                written.append(str(target))
+        except Exception as exc:
+            log.warning("No s'ha pogut desar la imatge %s: %s", target.name, exc)
+    return picture
+
+
+def write_movie_metadata(video_path: str, ep: Episode, *,
+                         fetch_image: Optional[FetchImage] = None) -> list[str]:
+    """Write the ``.nfo``, poster and fanart of the film ``ep``. Returns the files written.
+
+    The pictures are named after the video, so a template that puts several
+    films in one folder still gives each its own.
+    """
+    written: list[str] = []
+    picture = _picture_writer(fetch_image or _default_fetch_image, written)
+    video = Path(video_path)
+    nfo = video.with_suffix(".nfo")
+    if _write_new(nfo, movie_nfo(ep)):
+        written.append(str(nfo))
+    picture(ep.poster, video.with_name(f"{video.stem}-poster.jpg"))
+    picture(ep.image, video.with_name(f"{video.stem}-fanart.jpg"))
+    return written
+
+
 def write_episode_metadata(video_path: str, ep: Episode, *, series_dir: Optional[str] = None,
                            program: Any = None, fetch_image: Optional[FetchImage] = None) -> list[str]:
     """Write the ``.nfo`` and pictures of ``ep`` (and of its series, once). Returns the files written.
@@ -117,18 +174,9 @@ def write_episode_metadata(video_path: str, ep: Episode, *, series_dir: Optional
     image), used for ``tvshow.nfo`` and ``poster.jpg``. Missing pictures or
     network errors are logged and skipped: the video is what matters.
     """
-    fetch = fetch_image or _default_fetch_image
     video = Path(video_path)
     written: list[str] = []
-
-    def picture(url: Optional[str], target: Path) -> None:
-        if not url or not url.startswith(("http://", "https://")) or target.exists():
-            return
-        try:
-            if _write_new(target, fetch(url)):
-                written.append(str(target))
-        except Exception as exc:
-            log.warning("No s'ha pogut desar la imatge %s: %s", target.name, exc)
+    picture = _picture_writer(fetch_image or _default_fetch_image, written)
 
     nfo = video.with_suffix(".nfo")
     if _write_new(nfo, episode_nfo(ep)):
