@@ -94,7 +94,7 @@ if ! command -v docker >/dev/null 2>&1; then
     info "Instal·lant Docker (get.docker.com)…"
     curl -fsSL https://get.docker.com | $SUDO sh
 fi
-if [ -n "$SUDO" ] && ! id -nG "$USER" | tr ' ' '\n' | grep -qx docker; then
+if [ -n "$SUDO" ] && [[ " $(id -nG "$USER") " != *" docker "* ]]; then
     info "Afegint $USER al grup docker (efectiu a la propera sessió)…"
     $SUDO usermod -aG docker "$USER"
 fi
