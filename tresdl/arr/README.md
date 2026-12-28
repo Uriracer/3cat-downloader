@@ -55,6 +55,15 @@ Every endpoint requires the API key (`apikey` query parameter, as Sonarr/Radarr 
   TheTVDB/TMDB id, edited from the settings page (`/api/arr/mappings`, `/api/arr/lookup`,
   session-protected like the rest of `/api`). Their names are tried before the automatic ones;
   a mapped series that TVmaze doesn't know is still described by SkyHook.
+* Fixed-point numbering (`numbering.py`): a series mapping may carry `anchor: [3cat capítol,
+  TheTVDB season, episode]`. That programme's episodes from the anchor on are aligned to
+  TheTVDB's regular episodes in (season, number) order — not by absolute number, which new
+  episodes lack — one to one, except that SkyHook `runtime` versus 3cat duration detects a
+  3cat split (two videos, one TheTVDB episode: `Token.join`, joined by `join.py` before the
+  SABnzbd history reports Completed) and a double (`S35E07E08`). "(1a part)" versus
+  "(Part One)" must agree; the first disagreement stops the walk and drops the matches since
+  the last agreement. Anchored programmes are never offered with 3cat's numbers (tvsearch,
+  `t=search&q=Title 1188` anime searches by TheTVDB absolute number, RSS).
 * End-to-end test with real Sonarr/Radarr: `tests/e2e/` and `.github/workflows/e2e.yml`.
 * Every search is logged at INFO: `Newznab t=… q=… tvdbid=… -> N resultats`.
 * `t=tvsearch&q=…[&season=…][&ep=…]`: the programme whose title **equals** `q`
@@ -67,8 +76,8 @@ Every endpoint requires the API key (`apikey` query parameter, as Sonarr/Radarr 
   episodes (`recent_episodes()`) or latest films.
 * Names: `Series.S01E02.Title.CATALAN.1080p.WEB-DL.AAC.H264-3CAT`; resolution probed once per
   programme (DASH height), size estimated from the duration.
-* Token = base64url JSON `{k, t, v, n?, c}`: kind (`e`/`m`), release title, video ids,
-  per-video file names (season packs), category.
+* Token = base64url JSON `{k, t, v, n?, c, j?}`: kind (`e`/`m`), release title, video ids,
+  per-video file names (season packs), category, join (the videos are parts of one episode).
 
 ## Download client (`sabnzbd.py`)
 

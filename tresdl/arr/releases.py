@@ -78,15 +78,17 @@ def _quality_suffix(height: Optional[int]) -> str:
 
 
 def episode_name(series: str, *, season: Optional[int], episode: Optional[int],
-                 title: str = "", air_date: Optional[str] = None, height: Optional[int] = None) -> str:
+                 title: str = "", air_date: Optional[str] = None, height: Optional[int] = None,
+                 last_episode: Optional[int] = None) -> str:
     """``Merli.S01E01.Els.Peripatetics.CATALAN.1080p.WEB-DL.AAC.H264-3CAT``.
 
     Without episode numbers but with a date it uses Sonarr's daily format
-    (``Show.2026.11.02.Title…``).
+    (``Show.2026.11.02.Title…``). ``last_episode`` makes a multi-episode name
+    (``S35E07E08``).
     """
     parts = [dotted(series) or "3Cat"]
     if season is not None and episode is not None:
-        parts.append(f"S{season:02d}E{episode:02d}")
+        parts.append(f"S{season:02d}E{episode:02d}" + (f"E{last_episode:02d}" if last_episode else ""))
     elif air_date:
         parts.append(air_date.replace("-", "."))
     ep_title = dotted(title, 60)
@@ -118,11 +120,14 @@ class Token:
     videos: list[int] = field(default_factory=list)
     names: dict[str, str] = field(default_factory=dict)   # video id -> file name (season packs)
     category: str = "tv"
+    join: bool = False                # the videos are the parts of one episode: joined into one file
 
     def encode(self) -> str:
-        data = {"k": self.kind, "t": self.title, "v": self.videos, "c": self.category}
+        data: dict[str, Any] = {"k": self.kind, "t": self.title, "v": self.videos, "c": self.category}
         if self.names:
             data["n"] = self.names
+        if self.join:
+            data["j"] = 1
         raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
@@ -136,7 +141,7 @@ class Token:
                 raise ValueError("bad token")
             names = {str(k): str(v) for k, v in (data.get("n") or {}).items()}
             return cls(kind=data["k"], title=str(data["t"]), videos=videos, names=names,
-                       category=str(data.get("c") or "tv"))
+                       category=str(data.get("c") or "tv"), join=bool(data.get("j")) and len(videos) > 1)
         except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             raise ValueError("Testimoni de llançament no vàlid.") from exc
 

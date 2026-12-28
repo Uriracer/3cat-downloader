@@ -277,6 +277,22 @@
             <input id="map-query" type="search" maxlength="200" placeholder="Shaun the Sheep" spellcheck="false">
             <button type="submit" id="map-search" class="btn">Cerca</button>
           </div>
+          <details id="map-numbering" class="map-numbering">
+            <summary>Numeració diferent de la de TheTVDB (opcional)</summary>
+            <p class="help">Per a sèries que 3cat numera diferent, com El detectiu Conan: digues quin capítol
+              de 3cat és quin de TheTVDB. A partir d'aquest capítol, 3Cat Downloader numera sol els següents
+              com TheTVDB (i uneix els capítols que 3cat parteix en dues parts). Els d'abans no s'ofereixen a Sonarr.</p>
+            <div class="grid-2">
+              <div>
+                <label for="map-anchor-3cat">Capítol a 3cat</label>
+                <input id="map-anchor-3cat" type="number" min="1" step="1" inputmode="numeric" placeholder="1098">
+              </div>
+              <div>
+                <label for="map-anchor-tvdb">És el capítol de TheTVDB</label>
+                <input id="map-anchor-tvdb" type="text" maxlength="12" placeholder="S30E09" spellcheck="false">
+              </div>
+            </div>
+          </details>
           <ul id="map-results" class="mappings-list" aria-live="polite"></ul>
         </fieldset>
       </form>

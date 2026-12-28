@@ -6,6 +6,11 @@ names the metadata services give for the searched id/title (``lookup.py``).
 Releases are named with the title Sonarr/Radarr use, so a loose match would
 make them grab another programme's episodes under the wrong name. The user's
 manual correspondences (``mappings.py``) come before the automatic names.
+
+A programme whose correspondence has a fixed point for its numbering is only
+ever offered numbered from it (``numbering.py``), never with 3cat's numbers:
+in searches by season/episode, by absolute number (Sonarr's anime searches,
+``q=Detective Conan 1188``) and in the RSS feed.
 """
 from __future__ import annotations
 
@@ -21,7 +26,8 @@ from typing import Any, Optional, Protocol
 from ..models import Episode
 from . import releases as rl
 from .lookup import MovieNames, SeriesLookup, SeriesNames
-from .mappings import MappingStore
+from .mappings import Mapping, MappingStore
+from .numbering import Match, Numbering, align, strip_part
 from .releases import Release, Token
 
 log = logging.getLogger(__name__)
@@ -29,7 +35,9 @@ log = logging.getLogger(__name__)
 HEIGHT_CACHE_TTL = 6 * 3600.0
 MAX_RESULTS = 200
 MAX_FILM_CANDIDATES = 5    # TMDB hits checked to find the year of a film downloaded from the page
+NUMBERING_TTL = 600.0      # a fixed-point numbering is recomputed at most this often (RSS)
 _YEAR_RE = re.compile(r"\s*[\(\[]?((?:19|20)\d{2})[\)\]]?\s*$")
+_ABSOLUTE_RE = re.compile(r"^(.*?\D)\s+(\d{1,4})$")    # "Detective Conan 1188"
 
 normalize = rl.normalize
 
@@ -65,7 +73,7 @@ def _numbers(ep: Episode) -> tuple[Optional[int], Optional[int]]:
 def remap_numbers(episodes: list[Episode], tvdb: list[list[Any]]) -> list[Episode]:
     """3cat episodes renumbered as TheTVDB (Sonarr) numbers them, when they differ.
 
-    ``tvdb`` is TheTVDB's episode list, ``[season, number, air date]``.
+    ``tvdb`` is TheTVDB's episode list, ``[season, number, air date, …]``.
 
     1. Every 3cat (season, episode) exists on TheTVDB: kept as they are.
     2. Same number of regular episodes on both sides: matched in order
@@ -76,11 +84,11 @@ def remap_numbers(episodes: list[Episode], tvdb: list[list[Any]]) -> list[Episod
     """
     if not tvdb:
         return episodes
-    known = {(s, e) for s, e, _d in tvdb}
+    known = {(row[0], row[1]) for row in tvdb}
     numbered = [(i, ep) for i, ep in enumerate(episodes) if None not in _numbers(ep)]
     if not numbered or all(_numbers(ep) in known for _i, ep in numbered):
         return episodes
-    regular = sorted((s, e, d) for s, e, d in tvdb if s and s > 0)
+    regular = sorted((row[0], row[1], row[2]) for row in tvdb if row[0] and row[0] > 0)
     out = list(episodes)
     if len(numbered) == len(regular) and len(numbered) > 1:
         ordered = sorted(numbered, key=lambda item: (_numbers(item[1]), item[1].air_date or ""))
@@ -116,6 +124,7 @@ class Indexer:
         self._mappings = mappings or MappingStore()
         self._lock = threading.Lock()
         self._heights: dict[int, tuple[float, Optional[int]]] = {}
+        self._numberings: dict[int, tuple[float, tuple[int, ...], Numbering]] = {}
 
     @property
     def lookup(self) -> SeriesLookup:
@@ -191,6 +200,45 @@ class Indexer:
             description=f"{len(episodes)} capítols", guid=_guid(token), tvdb_id=tvdb_id,
         )
 
+    def _match_release(self, match: Match, series: str, height: Optional[int],
+                       tvdb_id: Optional[int]) -> Release:
+        """Release of 3cat video(s) numbered from a fixed point: two parts are joined
+        after downloading, one long video may be two episodes (``S35E07E08``)."""
+        first, lead = match.tvdb[0], match.videos[0]
+        name = self._match_name(match, series, height)
+        token = Token(kind="e", title=name, videos=[v.id for v in match.videos], category="tv",
+                      join=match.joined)
+        seconds = sum(v.duration_seconds or 0 for v in match.videos) or None
+        return Release(
+            title=name, token=token, size=rl.estimate_size(seconds, height),
+            category=rl.CAT_TV_HD if rl.bucket(height) >= 720 else rl.CAT_TV_SD,
+            published=match.videos[-1].air_date, season=first.season, episode=first.number,
+            description=lead.description[:300], comments=_permalink(lead), guid=_guid(token), tvdb_id=tvdb_id,
+        )
+
+    @staticmethod
+    def _match_name(match: Match, series: str, height: Optional[int]) -> str:
+        first, last, lead = match.tvdb[0], match.tvdb[-1], match.videos[0]
+        return rl.episode_name(series, season=first.season, episode=first.number,
+                               last_episode=last.number if last is not first else None,
+                               title=strip_part(lead.title) if match.joined else lead.title,
+                               air_date=lead.air_date, height=height)
+
+    def _match_pack(self, matches: list[Match], series: str, season: int, height: Optional[int],
+                    tvdb_id: Optional[int]) -> Release:
+        """Season pack of numbered matches (split episodes are left out: they need joining)."""
+        name = rl.season_pack_name(series, season, height)
+        videos = [m.videos[0] for m in matches]
+        names = {str(m.videos[0].id): self._match_name(m, series, height) for m in matches}
+        token = Token(kind="e", title=name, videos=[v.id for v in videos], names=names, category="tv")
+        latest = max((v.air_date for v in videos if v.air_date), default=None)
+        return Release(
+            title=name, token=token, size=sum(rl.estimate_size(v.duration_seconds, height) for v in videos),
+            category=rl.CAT_TV_HD if rl.bucket(height) >= 720 else rl.CAT_TV_SD,
+            published=latest, season=season, description=f"{len(matches)} capítols",
+            guid=_guid(token), tvdb_id=tvdb_id,
+        )
+
     def _movie_release(self, film: Episode, title: str, year: Optional[int],
                        info: Optional[MovieNames] = None, height: Optional[int] = None) -> Release:
         name = rl.movie_name(title, year, height)
@@ -238,6 +286,84 @@ class Indexer:
                 return programmes, info, hit.title
         return [], None, ""
 
+    def numbering(self, program_id: int, mapping: Mapping, info: Optional[SeriesNames],
+                  episodes: Optional[list[Episode]] = None) -> Optional[Numbering]:
+        """TheTVDB numbering of a programme with a fixed point; None without TheTVDB's list.
+
+        Recomputed when ``episodes`` (a fresh list) is given, else cached for
+        a few minutes (the RSS feed asks on every sync).
+        """
+        if not (mapping.anchor and info and info.episodes):
+            return None
+        anchor = tuple(mapping.anchor)
+        with self._lock:
+            cached = self._numberings.get(program_id)
+        if episodes is None and cached and cached[1] == anchor and time.monotonic() - cached[0] < NUMBERING_TTL:
+            return cached[2]
+        if episodes is None:
+            episodes = self._client.list_episodes(program_id)
+        result = align(episodes, info.episodes, *mapping.anchor)
+        if result.stopped and (not cached or cached[2].stopped != result.stopped):
+            log.warning("Numeració de «%s»: %s", mapping.title, result.stopped)
+        with self._lock:
+            self._numberings[program_id] = (time.monotonic(), anchor, result)
+        return result
+
+    def _series_of(self, mapping: Mapping, info: Optional[SeriesNames]) -> Optional[SeriesNames]:
+        """TheTVDB series of a correspondence (``info`` when it is already that one)."""
+        if info and info.tvdb_id == mapping.remote_id and info.episodes:
+            return info
+        return self._lookup.find(tvdb_id=mapping.remote_id)
+
+    def _numbered_releases(self, prog: Any, mapping: Mapping, info: Optional[SeriesNames], series: str,
+                           season: Optional[int], ep: Optional[int], episodes: list[Episode]) -> list[Release]:
+        """Releases of a programme numbered from its fixed point (Sonarr ``tvsearch``)."""
+        info = self._series_of(mapping, info)
+        numbering = self.numbering(prog.id, mapping, info, episodes)
+        if numbering is None:
+            log.warning("No es pot numerar «%s» sense la llista de TheTVDB: no s'ofereix res", mapping.title)
+            return []
+        series = (info.sonarr_title if info else "") or series
+        if season is None:
+            chosen = list(numbering.matches)
+        elif ep is None:
+            chosen = numbering.season(season)
+        else:
+            found = numbering.episode(season, ep)
+            chosen = [found] if found else []
+        if not chosen:
+            return []
+        height = self._height(chosen[0].videos[0])
+        results = [self._match_release(m, series, height, mapping.remote_id) for m in chosen]
+        if season is not None and ep is None:
+            whole = [m for m in chosen if not m.joined]
+            if len(whole) >= 2:
+                results.insert(0, self._match_pack(whole, series, season, height, mapping.remote_id))
+        return results
+
+    def _absolute_search(self, name: str, number: int) -> Optional[list[Release]]:
+        """Sonarr's anime search (``q=Detective Conan 1188``, TheTVDB's absolute number).
+
+        None when ``name`` is not a series numbered from a fixed point (then the
+        query is searched as usual).
+        """
+        programmes, info, series = self.programmes(name), None, name
+        if not programmes:
+            programmes, info, tvdb_title = self._programmes_by_tvdb_title(name)
+            series = tvdb_title or name
+        for prog in programmes:
+            mapping = self._mappings.get("series", prog.title)
+            if not (mapping and mapping.anchor):
+                continue
+            info = self._series_of(mapping, info)
+            numbering = self.numbering(prog.id, mapping, info, self._client.list_episodes(prog.id))
+            found = numbering.absolute(number) if numbering else None
+            if not found:
+                return []
+            series = (info.sonarr_title if info else "") or series
+            return [self._match_release(found, series, self._height(found.videos[0]), mapping.remote_id)]
+        return None
+
     def tv_search(self, query: str, season: Optional[str] = None, ep: Optional[str] = None,
                   tvdb_id: Optional[int] = None, tvmaze_id: Optional[int] = None) -> list[Release]:
         """Sonarr ``t=tvsearch``: episodes (and a season pack) of the programme named ``query``.
@@ -248,6 +374,12 @@ class Indexer:
         matches them even when the titles differ.
         """
         title, _year = split_year(query)
+        if not (tvdb_id or tvmaze_id or season or ep):
+            absolute = _ABSOLUTE_RE.match(query.strip())
+            if absolute:
+                found = self._absolute_search(absolute.group(1).strip(), int(absolute.group(2)))
+                if found is not None:
+                    return found
         programmes: list[Any] = []
         info: Optional[SeriesNames] = None
         if tvdb_id or tvmaze_id:
@@ -269,10 +401,19 @@ class Indexer:
                 daily = f"{season_n:04d}-{int(month):02d}-{int(day):02d}"
         ep_n = int(ep) if ep and ep.isdigit() else None
 
+        anchored = {normalize(m.title) for m in self._mappings.anchored(known_id)}
         results: list[Release] = []
         for prog in programmes:
+            mapping = self._mappings.get("series", prog.title)
+            numbered = bool(mapping and mapping.anchor)
+            if anchored and not numbered:
+                continue        # the series is numbered from a fixed point: only that programme is offered
             episodes = self._client.list_episodes(prog.id)
             if not episodes:
+                continue
+            if numbered:
+                if not daily:
+                    results += self._numbered_releases(prog, mapping, info, title, season_n, ep_n, episodes)
                 continue
             if info and info.episodes:
                 episodes = remap_numbers(episodes, info.episodes)
@@ -393,11 +534,18 @@ class Indexer:
                     title, year = info.title or title, info.year
                 results.append(self._movie_release(film, title, year, info, 1080))
             return results
+        offered: set[int] = set()
         for ep in self._client.recent_episodes(limit):
             if not ep.program_title or ep.program_id == 0:
                 continue
             series, tvdb_id = ep.program_title, None
-            mapped = self._mappings.remote_id("series", ep.program_title)
+            mapping = self._mappings.get("series", ep.program_title)
+            if mapping and mapping.anchor:
+                rel = self._numbered_rss(ep, mapping, offered)
+                if rel:
+                    results.append(rel)
+                continue
+            mapped = mapping.remote_id if mapping else None
             if mapped:
                 info = self._lookup.find_cached(mapped) or SeriesNames(tvdb_id=mapped)
             else:
@@ -409,3 +557,36 @@ class Indexer:
             if rel:
                 results.append(rel)
         return results
+
+    def _numbered_rss(self, ep: Episode, mapping: Mapping, offered: set[int]) -> Optional[Release]:
+        """RSS release of a new episode of a series numbered from a fixed point, or None
+        (not numbered yet: TheTVDB's list still loading, 2nd part missing, numbering stopped)."""
+        info = self._lookup.find_cached(mapping.remote_id)
+        try:
+            numbering = self.numbering(ep.program_id, mapping, info)
+        except Exception as exc:     # 3cat unreachable: the rest of the feed still works
+            log.debug("Cannot number %s: %s", mapping.title, exc)
+            return None
+        match = numbering.of_video(ep.id) if numbering else None
+        if match is None or id(match) in offered:
+            return None
+        offered.add(id(match))
+        series = (info.sonarr_title if info else "") or mapping.remote_title or ep.program_title
+        return self._match_release(match, series, 1080, mapping.remote_id)
+
+    def numbering_report(self, title: str, limit: int = 15) -> dict:
+        """The last episodes of a programme numbered from its fixed point (Configuració)."""
+        mapping = self._mappings.get("series", title)
+        if not (mapping and mapping.anchor):
+            return {"matches": [], "total": 0, "stopped": "Aquesta sèrie no té cap punt de numeració."}
+        programmes = [p for p in self.programmes(mapping.title) if normalize(p.title) == normalize(mapping.title)]
+        info = self._lookup.find(tvdb_id=mapping.remote_id)
+        if not programmes or not (info and info.episodes):
+            return {"matches": [], "total": 0,
+                    "stopped": "No s'ha pogut consultar 3cat o TheTVDB. Torna-ho a provar d'aquí a una estona."}
+        numbering = self.numbering(programmes[0].id, mapping, info, self._client.list_episodes(programmes[0].id))
+        assert numbering is not None
+        rows = [{"videos": [{"id": v.id, "number": v.absolute_number, "title": v.title} for v in m.videos],
+                 "tvdb": [{"label": t.label, "absolute": t.absolute, "title": t.title} for t in m.tvdb]}
+                for m in numbering.matches[-limit:]]
+        return {"matches": rows, "total": len(numbering.matches), "stopped": numbering.stopped}

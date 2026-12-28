@@ -310,7 +310,7 @@ def test_series_lookup_caches_and_survives_failures(tmp_path: Path) -> None:
     lookup = SeriesLookup(fetch, cache_dir=tmp_path)
     info = lookup.find(tvdb_id=480821)
     assert info.names == ["Gènesi"] and info.sonarr_title == "Genesis (2026)"
-    assert info.episodes == [[1, 1, "2026-09-21"], [1, 2, "2026-09-21"], [1, 3, "2026-09-21"]]
+    assert [row[:3] for row in info.episodes] == [[1, 1, "2026-09-21"], [1, 2, "2026-09-21"], [1, 3, "2026-09-21"]]
     assert info.tvmaze_id == 94234 and lookup.find(tvdb_id=480821) == info and len(calls) == 3
     assert lookup.find() is None
 

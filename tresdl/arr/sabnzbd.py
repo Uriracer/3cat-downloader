@@ -4,6 +4,10 @@ One SABnzbd job (``nzo_id``) = one Sonarr/Radarr release = one or more
 :class:`DownloadJob` (a season pack has one per episode). Files go to
 ``<download dir>/<category>/<release name>/`` so Sonarr/Radarr import the
 folder SABnzbd reports as ``storage``.
+
+A release of the two parts of one episode (``Token.join``) is downloaded as
+``<name>.part1.mp4`` and ``<name>.part2.mp4`` and joined into ``<name>.mp4``
+before Sonarr is told it is complete (``join.py``).
 """
 from __future__ import annotations
 
@@ -11,6 +15,7 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -20,6 +25,7 @@ from typing import Any, Callable, Optional, Protocol
 
 from ..models import DownloadJob, Episode, JobStatus
 from ..naming import sanitize
+from .join import JoinError, join_parts
 from .releases import Token, estimate_size
 
 log = logging.getLogger(__name__)
@@ -60,6 +66,8 @@ class ArrGroup:
     created_at: float = 0.0
     finished_at: Optional[float] = None
     error: Optional[str] = None
+    join: bool = False        # the videos are parts of one episode, joined once all are downloaded
+    joined: bool = False
 
 
 def category_dir(category: str) -> str:
@@ -98,6 +106,7 @@ class SabnzbdService:
         self._settings = settings_getter
         self._data_dir = Path(data_dir) if data_dir is not None else None
         self._lock = threading.RLock()
+        self._join_lock = threading.Lock()
         self._groups: dict[str, ArrGroup] = {}
         self._load()
 
@@ -160,13 +169,13 @@ class SabnzbdService:
         folder = Path(self.complete_dir()) / category_dir(category) / (sanitize(token.title) or "3cat")
         episodes: list[Episode] = []
         targets: dict[int, str] = {}
-        for vid in token.videos:
+        for part, vid in enumerate(token.videos, start=1):
             try:
                 ep = self._client.get_episode(vid)
             except Exception as exc:
                 raise SabError(f"No s'ha pogut obtenir el vídeo {vid} de 3cat: {exc}") from exc
-            name = token.names.get(str(vid)) or token.title
-            targets[vid] = str(folder / f"{sanitize(name) or vid}.mp4")
+            name = sanitize(token.names.get(str(vid)) or token.title) or str(vid)
+            targets[vid] = str(folder / (f"{name}.part{part}.mp4" if token.join else f"{name}.mp4"))
             episodes.append(ep)
         nzo_id = f"SABnzbd_nzo_3cat{uuid.uuid4().hex[:12]}"
         jobs = self._manager.enqueue(episodes, quality=quality, category=category, targets=targets)
@@ -177,7 +186,8 @@ class SabnzbdService:
                         if (j.episode.id, j.target) in wanted and j.id not in job_ids
                         and j.status in ACTIVE]
         group = ArrGroup(nzo_id=nzo_id, title=token.title, category=category, folder=str(folder),
-                         job_ids=job_ids, video_ids=list(token.videos), created_at=time.time())
+                         job_ids=job_ids, video_ids=list(token.videos), created_at=time.time(),
+                         join=token.join)
         with self._lock:
             self._groups[nzo_id] = group
         self._save()
@@ -258,6 +268,12 @@ class SabnzbdService:
             info = self._summary(group, self._jobs_of(group))
             if info["active"]:
                 continue
+            if info["status"] == "Completed" and group.join and not group.joined:
+                if group.error:     # the join failed: not tried again until Sonarr (or the user) retries
+                    info = {**info, "status": "Failed", "error": group.error}
+                else:
+                    info = self._join(group, info)
+                    changed = True
             if group.finished_at is None:
                 group.finished_at = time.time()
                 changed = True
@@ -276,6 +292,28 @@ class SabnzbdService:
         if limit:
             slots = slots[start:start + limit]
         return {"history": {"paused": False, "noofslots": len(slots), "slots": slots}}
+
+    def _join(self, group: ArrGroup, info: dict) -> dict:
+        """Join the downloaded parts of ``group`` into one file; its summary after that."""
+        from ..runtime import ffmpeg_exe
+
+        with self._join_lock:
+            if group.joined:
+                return info
+            jobs = [j for j in self._jobs_of(group) if j is not None]
+            parts = [Path(j.output_path or j.target or "") for j in jobs]
+            name = sanitize(group.title) or "3cat"
+            try:
+                join_parts(parts, Path(group.folder) / f"{name}.mp4", ffmpeg_exe)
+            except (JoinError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                log.warning("Sonarr: no s'han pogut unir les parts de %s: %s", group.title, exc)
+                group.error = (str(exc) if isinstance(exc, (JoinError, RuntimeError))
+                               else f"No s'han pogut unir les parts: {exc}")
+                return {**info, "status": "Failed", "error": group.error}
+            group.joined = True
+            group.error = None
+            log.info("Sonarr: %s, %d parts unides en un sol fitxer", group.title, len(parts))
+        return info
 
     # -------------------------------------------------------------- actions
     def delete(self, nzo_ids: list[str], delete_files: bool) -> bool:

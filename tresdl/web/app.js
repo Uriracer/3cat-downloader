@@ -1375,12 +1375,58 @@ async function loadMappings() {
   }
 }
 
+function anchorLabel(anchor) {
+  const [, season, episode] = anchor;
+  return `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
+}
+
 function renderMappings(mappings) {
-  setChildren($('#mappings-list'), mappings.map((m) => h('li', {},
-    h('span', { class: 'mapping-text' },
-      h('strong', { text: m.title }), ' → ', m.remote_title || '?',
-      h('span', { class: 'muted', text: ` (${MAPPING_SERVICES[m.kind]} ${m.remote_id})` })),
-    h('button', { type: 'button', class: 'btn btn-small', text: 'Esborra', onclick: () => removeMapping(m) }))));
+  setChildren($('#mappings-list'), mappings.map((m) => {
+    const report = h('div', { class: 'numbering-report', hidden: true });
+    return h('li', {},
+      h('span', { class: 'mapping-text' },
+        h('strong', { text: m.title }), ' → ', m.remote_title || '?',
+        h('span', { class: 'muted', text: ` (${MAPPING_SERVICES[m.kind]} ${m.remote_id})` }),
+        m.anchor ? h('span', { class: 'muted', text: ` · numeració: capítol ${m.anchor[0]} de 3cat = ${anchorLabel(m.anchor)}` }) : null),
+      h('span', { class: 'mapping-actions' },
+        m.anchor ? h('button', { type: 'button', class: 'btn btn-small', text: 'Comprova', onclick: (e) => checkNumbering(m, report, e.currentTarget) }) : null,
+        h('button', { type: 'button', class: 'btn btn-small', text: 'Edita', onclick: () => editMapping(m) }),
+        h('button', { type: 'button', class: 'btn btn-small', text: 'Esborra', onclick: () => removeMapping(m) })),
+      report);
+  }));
+}
+
+// The last episodes numbered from the fixed point, so the user can check them.
+async function checkNumbering(mapping, box, btn) {
+  btn.disabled = true;
+  try {
+    const data = await api(`arr/mappings/numbering?title=${encodeURIComponent(mapping.title)}`);
+    const rows = (data.matches || []).map((m) => h('li', {},
+      `${m.videos.map((v) => v.number).join(' + ')} (${m.videos[0].title}${m.videos.length > 1 ? ', unides' : ''}) → `,
+      h('strong', { text: m.tvdb.map((t) => t.label).join(' + ') }),
+      h('span', { class: 'muted', text: ` ${m.tvdb.map((t) => (t.absolute ? `${t.absolute} ` : '') + t.title).join(' / ')}` })));
+    setChildren(box,
+      h('div', { text: data.total ? `${data.total} capítols numerats. Els últims:` : 'Cap capítol numerat.' }),
+      rows.length ? h('ol', {}, ...rows) : null,
+      data.stopped ? h('div', { class: 'numbering-stop', text: data.stopped }) : h('div', { class: 'muted', text: 'Tots els capítols de 3cat a partir del punt de numeració estan numerats.' }));
+    box.hidden = false;
+  } catch (err) {
+    showError(err, "No s'ha pogut comprovar la numeració");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function editMapping(mapping) {
+  $('#map-kind').value = mapping.kind;
+  onMappingKind();
+  $('#map-title').value = mapping.title;
+  $('#map-query').value = String(mapping.remote_id);
+  $('#map-anchor-3cat').value = mapping.anchor ? String(mapping.anchor[0]) : '';
+  $('#map-anchor-tvdb').value = mapping.anchor ? anchorLabel(mapping.anchor) : '';
+  $('#map-numbering').open = Boolean(mapping.anchor) || mapping.kind === 'series';
+  $('#map-query').focus();
+  toast('Canvia el que calgui i prem «Cerca» per desar-ho.', { kind: 'info' });
 }
 
 function onMappingKind() {
@@ -1389,6 +1435,7 @@ function onMappingKind() {
     ? 'Nom a TheTVDB (en anglès) o identificador' : 'Nom a TMDB (en anglès) o identificador';
   $('#map-query').placeholder = series ? 'Shaun the Sheep' : 'Miss You Already';
   $('#map-title').placeholder = series ? 'El xai Shaun' : "Ja t'enyoro";
+  $('#map-numbering').hidden = !series;
   $('#map-results').replaceChildren();
 }
 
@@ -1422,10 +1469,18 @@ async function searchMappingTarget(event) {
 
 async function addMapping(kind, remoteId) {
   try {
-    const saved = await api('arr/mappings', { method: 'POST', body: { kind, title: $('#map-title').value.trim(), remote_id: remoteId } });
+    const body = { kind, title: $('#map-title').value.trim(), remote_id: remoteId };
+    if (kind === 'series') {
+      body.anchor_3cat = $('#map-anchor-3cat').value.trim();
+      body.anchor_tvdb = $('#map-anchor-tvdb').value.trim();
+    }
+    const saved = await api('arr/mappings', { method: 'POST', body });
     toast(`«${saved.title}» és «${saved.remote_title}» per a ${kind === 'series' ? 'Sonarr' : 'Radarr'}.`, { kind: 'success' });
     $('#map-title').value = '';
     $('#map-query').value = '';
+    $('#map-anchor-3cat').value = '';
+    $('#map-anchor-tvdb').value = '';
+    $('#map-numbering').open = false;
     $('#map-results').replaceChildren();
     await loadMappings();
   } catch (err) {

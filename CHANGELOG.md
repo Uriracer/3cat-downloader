@@ -2,6 +2,25 @@
 
 Format basat en [Keep a Changelog](https://keepachangelog.com/ca/1.1.0/); versions [SemVer](https://semver.org/lang/ca/).
 
+## [0.7.0] - 2026-12-28
+
+### Afegit
+- **Punt de numeració** per a les sèries que 3cat numera diferent de TheTVDB, com *El
+  detectiu Conan*. A la correspondència de la sèrie es diu quin capítol de 3cat és quin de
+  TheTVDB (per exemple, el 1098 és el S30E09). A partir d'aquí, Sonarr rep cada capítol amb
+  el número de TheTVDB, a les cerques, a la llista de novetats i a les cerques per número
+  absolut (anime).
+- Els capítols que 3cat parteix en dues parts (l'*Episodi zero* de Conan) es baixen totes
+  dues i s'uneixen en un sol fitxer abans que Sonarr l'importi, amb els subtítols ajustats.
+  Un vídeo de 3cat que val per dos capítols de TheTVDB s'ofereix com a `S35E07E08`.
+- Si la numeració deixa de quadrar (els «1a part» de 3cat no cauen en un «Part One» de
+  TheTVDB), s'atura i no s'ofereix res més d'aquella sèrie fins que es corregeixi. El botó
+  **Comprova** de la correspondència mostra els últims capítols numerats i on s'ha aturat.
+
+### Canviat
+- La informació de TheTVDB que es desa (`arr_metadata.json`) inclou la durada i el títol de
+  cada capítol. La primera vegada després d'actualitzar es torna a consultar tot.
+
 ## [0.6.0] - 2026-12-28
 
 ### Afegit

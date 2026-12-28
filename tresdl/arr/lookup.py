@@ -48,7 +48,7 @@ PROGRAMME_TTL = 7 * 24 * 3600.0   # 3cat programme -> TheTVDB id
 PROGRAMME_MISS_TTL = 3 * 24 * 3600.0
 FAILURE_TTL = 15 * 60.0
 CACHE_FILE = "arr_metadata.json"
-CACHE_VERSION = 1
+CACHE_VERSION = 2               # 2: episodes carry their absolute number, length and title
 MIN_INTERVAL = {"api.tvmaze.com": 0.55}   # seconds between requests to the same host
 
 _SLUG_RE = re.compile(r"(?:3cat\.cat/3cat|ccma\.cat/(?:tv3|3cat)(?:/alacarta)?)/([a-z0-9-]+)", re.I)
@@ -75,7 +75,9 @@ class SeriesNames:
     tvmaze_id: Optional[int] = None
     sonarr_title: str = ""                            # "Genesis (2026)"
     names: list[str] = field(default_factory=list)    # names to look for on 3cat: "Gènesi", "genesi"…
-    episodes: list[list[Any]] = field(default_factory=list)   # TheTVDB [season, number, "YYYY-MM-DD"|None]
+    #: TheTVDB episodes: [season, number, "YYYY-MM-DD"|None, absolute|None, minutes|None, title].
+    #: Older caches may hold only the first three.
+    episodes: list[list[Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -271,7 +273,8 @@ class SeriesLookup:
             try:
                 meta = self._fetch(f"{SKYHOOK}/{info.tvdb_id}", {}) or {}
                 info.sonarr_title = str(meta.get("title") or "")
-                info.episodes = [[e.get("seasonNumber"), e.get("episodeNumber"), e.get("airDate")]
+                info.episodes = [[e.get("seasonNumber"), e.get("episodeNumber"), e.get("airDate"),
+                                  e.get("absoluteEpisodeNumber"), e.get("runtime"), str(e.get("title") or "")]
                                  for e in meta.get("episodes") or []
                                  if isinstance(e, dict) and e.get("seasonNumber") is not None
                                  and e.get("episodeNumber") is not None]

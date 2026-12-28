@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse, Response
 from . import releases as rl
 from .indexer import Indexer
 from .mappings import KINDS, Mapping, MappingStore
+from .numbering import parse_tvdb_number, tvdb_episodes
 from .sabnzbd import SAB_VERSION, SabError, SabnzbdService
 
 log = logging.getLogger(__name__)
@@ -217,13 +218,28 @@ def create_arr_router(client: Any, manager: Any, settings_getter: Callable[[], A
             remote_id = 0
         if not title or remote_id <= 0:
             raise HTTPException(status_code=422, detail="Cal el nom a 3cat i l'identificador.")
-        mapping = await run_in_threadpool(_checked_mapping, kind, title, remote_id)
+        anchor = _anchor(kind, body.get("anchor_3cat"), body.get("anchor_tvdb"))
+        mapping = await run_in_threadpool(_checked_mapping, kind, title, remote_id, anchor)
         mappings.add(mapping)
-        log.info("Correspondència: «%s» (3cat) = %s %s «%s»", mapping.title,
-                 "TheTVDB" if kind == "series" else "TMDB", remote_id, mapping.remote_title)
+        log.info("Correspondència: «%s» (3cat) = %s %s «%s»%s", mapping.title,
+                 "TheTVDB" if kind == "series" else "TMDB", remote_id, mapping.remote_title,
+                 f", capítol {anchor[0]} = S{anchor[1]:02d}E{anchor[2]:02d}" if anchor else "")
         return mapping.to_dict()
 
-    def _checked_mapping(kind: str, title: str, remote_id: int) -> Mapping:
+    def _anchor(kind: str, number: Any, tvdb: Any) -> Optional[list[int]]:
+        """[3cat capítol, season, episode] from the form, None when both are empty."""
+        number_text, tvdb_text = str(number or "").strip(), str(tvdb or "").strip()
+        if not number_text and not tvdb_text:
+            return None
+        if kind != "series":
+            raise HTTPException(status_code=422, detail="Només les sèries poden tenir un punt de numeració.")
+        se = parse_tvdb_number(tvdb_text)
+        if not number_text.isdigit() or int(number_text) <= 0 or se is None or se[0] <= 0:
+            raise HTTPException(status_code=422, detail="Per a la numeració cal el número del capítol a 3cat "
+                                                        "(p. ex. 1098) i el de TheTVDB (p. ex. S30E09).")
+        return [int(number_text), se[0], se[1]]
+
+    def _checked_mapping(kind: str, title: str, remote_id: int, anchor: Optional[list[int]] = None) -> Mapping:
         """The mapping with 3cat's exact name and Sonarr/Radarr's title; 404 if either is unknown."""
         if kind == "series":
             found = [p.title for p in indexer.programmes(title)]
@@ -235,6 +251,10 @@ def create_arr_router(client: Any, manager: Any, settings_getter: Callable[[], A
             info = lookup.find(tvdb_id=remote_id)
             remote = info.sonarr_title if info else ""
             service = "TheTVDB"
+            if anchor and remote and not any((t.season, t.number) == (anchor[1], anchor[2])
+                                             for t in tvdb_episodes(info.episodes if info else [])):
+                raise HTTPException(status_code=422, detail=f"{remote} no té cap capítol "
+                                                            f"S{anchor[1]:02d}E{anchor[2]:02d} a TheTVDB.")
         else:
             found = [f.program_title or f.title for f in indexer.films_named([title])]
             if not found:
@@ -245,7 +265,7 @@ def create_arr_router(client: Any, manager: Any, settings_getter: Callable[[], A
         if not remote:
             raise HTTPException(status_code=404, detail=f"No s'ha trobat l'identificador {remote_id} a {service} "
                                                         "(o el servei no respon).")
-        return Mapping(kind, found[0], remote_id, remote)
+        return Mapping(kind, found[0], remote_id, remote, anchor)
 
     @router.delete("/api/arr/mappings")
     async def delete_mapping(kind: str = Query(...), title: str = Query(..., max_length=200)) -> dict:
@@ -253,6 +273,15 @@ def create_arr_router(client: Any, manager: Any, settings_getter: Callable[[], A
         if not mappings.remove(kind, title):
             raise HTTPException(status_code=404, detail="Aquesta correspondència no existeix.")
         return {"ok": True}
+
+    @router.get("/api/arr/mappings/numbering")
+    async def mapping_numbering(title: str = Query(..., max_length=200)) -> dict:
+        """The last episodes of a series numbered from its fixed point, to check it."""
+        try:
+            return await run_in_threadpool(indexer.numbering_report, title)
+        except Exception as exc:
+            log.warning("Numbering report failed (%s): %s", title, exc)
+            raise HTTPException(status_code=502, detail=f"No s'ha pogut consultar 3cat: {exc}") from exc
 
     @router.get("/api/arr/lookup")
     async def remote_lookup(kind: str = Query(...), q: str = Query("", max_length=200)) -> dict:

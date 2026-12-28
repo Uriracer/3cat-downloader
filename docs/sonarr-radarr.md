@@ -123,6 +123,39 @@ suggereix el correcte.
 
 Les correspondències es desen a `arr_mappings.json`, a la carpeta de configuració.
 
+### Sèries numerades diferent: punt de numeració
+
+Algunes sèries llargues es numeren diferent a 3cat i a TheTVDB, i la diferència canvia amb el
+temps. A *El detectiu Conan*, per exemple, el capítol 1245 de 3cat és el 1187 de TheTVDB, i
+3cat parteix en dues parts els especials d'una hora. Per a aquestes sèries, la
+correspondència pot portar un **punt de numeració**: quin capítol de 3cat és quin de TheTVDB.
+
+1. A la correspondència de la sèrie (o prement **Edita** si ja la tens), obre **Numeració
+   diferent de la de TheTVDB**.
+2. Escriu el número del capítol a 3cat (el número global, el que 3cat mostra com a
+   «capítol»), per exemple `1098`, i el capítol de TheTVDB que és, per exemple `S30E09`.
+3. Prem **Cerca** i **Tria**, com sempre.
+
+A partir d'aquest capítol, 3Cat Downloader numera sol els següents com TheTVDB:
+
+- Recorre els capítols en ordre i compara la durada de cada capítol a 3cat i a TheTVDB. Un
+  capítol que 3cat ha partit en dues parts s'ofereix a Sonarr com un de sol: es baixen les
+  dues parts i s'uneixen en un sol fitxer, sense recodificar i amb els subtítols ajustats.
+  Un vídeo de 3cat que dura com dos capítols de TheTVDB s'ofereix com els dos (`S35E07E08`).
+- Com a comprovació, els «(1a part)» i «(2a part)» de 3cat han de coincidir amb els
+  «(Part One)» i «(Part Two)» de TheTVDB. Si no coincideixen, la numeració s'atura en
+  aquell punt, i es deixa d'oferir també el que hi havia des de l'última coincidència. Així
+  Sonarr no rep mai un capítol amb un número equivocat. El motiu queda als registres
+  (`Numeració de «…»: …`).
+- Els capítols anteriors al punt de numeració, i la numeració de 3cat, no s'ofereixen mai
+  per a aquesta sèrie.
+- També funciona amb les cerques per número absolut de Sonarr (sèries de tipus *Anime*).
+
+El botó **Comprova** de la correspondència mostra els últims capítols numerats, i si la
+numeració s'ha aturat, on i per què. Si s'atura, comprova a quin capítol de TheTVDB
+correspon el capítol de 3cat que s'indica i torna a posar el punt de numeració en aquell
+capítol.
+
 ## Com troba les pel·lícules
 
 - Radarr busca primer per l'**identificador de TMDB** (o d'IMDb). 3Cat Downloader en demana
@@ -154,7 +187,7 @@ Les correspondències es desen a `arr_mappings.json`, a la carpeta de configurac
 | Una sèrie o pel·lícula de 3cat no surt a la cerca | Mira els registres de 3Cat Downloader. Si no hi apareix cap línia `Newznab`, Sonarr o Radarr no arriben a l'indexador. Si diu `No s'ha pogut consultar …`, el servidor no té accés a internet o al DNS. Si acabes d'actualitzar, reinicia Sonarr i Radarr perquè tornin a llegir què admet l'indexador. |
 | Radarr troba la pel·lícula però no la baixa: *Original Language … is wanted, but found Catalan* | Canvia l'idioma del perfil a **Any**: vegeu [Radarr: l'idioma del perfil](#radarr-lidioma-del-perfil). |
 | Una sèrie doblada (o amb un nom molt diferent) no surt mai | Afegeix-ne la correspondència a mà: vegeu [Quan no la troba sola](#quan-no-la-troba-sola-correspondències-manuals). |
-| Sonarr baixa un capítol amb un número equivocat | La numeració de 3cat i la de TheTVDB no es corresponen i no s'han pogut fer coincidir. Fes servir la cerca interactiva i tria'l a mà. |
+| Sonarr baixa un capítol amb un número equivocat | La numeració de 3cat i la de TheTVDB no es corresponen i no s'han pogut fer coincidir. Afegeix un [punt de numeració](#sèries-numerades-diferent-punt-de-numeració) a la correspondència de la sèrie. |
 | *Unable to connect* | Comprova que 3Cat Downloader està en mode servidor i que el host i el port són correctes. |
 | *API Key Incorrect* | Copia de nou la clau d'API des de Configuració. |
 | La importació no troba els fitxers | Sonarr no veu la carpeta al mateix camí. Fes servir la mateixa carpeta `/data` als dos contenidors, o configura un **Remote Path Mapping** a Sonarr. |

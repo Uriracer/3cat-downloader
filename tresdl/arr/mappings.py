@@ -12,6 +12,11 @@ Stored in ``arr_mappings.json`` in the data directory::
 
 One 3cat name maps to one id; several 3cat names may map to the same id (a
 series split in several 3cat programmes).
+
+A series may also carry a *fixed point* for its numbering, when 3cat and
+TheTVDB number it differently (``numbering.py``): ``"anchor": [1098, 30, 9]``
+means 3cat capítol 1098 is TheTVDB S30E09. Then only that programme's episodes
+from 1098 on are offered to Sonarr, numbered from there.
 """
 from __future__ import annotations
 
@@ -38,9 +43,24 @@ class Mapping:
     title: str               # name on 3cat: "El xai Shaun"
     remote_id: int           # TheTVDB id (series) or TMDB id (movie)
     remote_title: str = ""   # Sonarr/Radarr's title, only shown to the user
+    #: Series only: [3cat capítol, TheTVDB season, TheTVDB episode] that are the same episode.
+    anchor: Optional[list[int]] = None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if not self.anchor:
+            data.pop("anchor")
+        return data
+
+
+def _anchor(raw: object) -> Optional[list[int]]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        return None
+    try:
+        values = [int(v) for v in raw]
+    except (TypeError, ValueError):
+        return None
+    return values if all(v > 0 for v in values) else None
 
 
 class MappingStore:
@@ -60,7 +80,8 @@ class MappingStore:
             for raw in data.get("mappings", []):
                 if raw.get("kind") in KINDS and str(raw.get("title") or "").strip() and int(raw["remote_id"]) > 0:
                     items.append(Mapping(raw["kind"], str(raw["title"]).strip(), int(raw["remote_id"]),
-                                         str(raw.get("remote_title") or "")))
+                                         str(raw.get("remote_title") or ""),
+                                         _anchor(raw.get("anchor")) if raw["kind"] == "series" else None))
             return items
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             log.warning("No s'ha pogut llegir %s: %s", self._path, exc)
@@ -101,6 +122,18 @@ class MappingStore:
         key = normalize(title)
         with self._lock:
             return next((m.remote_id for m in self._items if m.kind == kind and normalize(m.title) == key), None)
+
+    def get(self, kind: str, title: str) -> Optional[Mapping]:
+        key = normalize(title)
+        with self._lock:
+            return next((m for m in self._items if m.kind == kind and normalize(m.title) == key), None)
+
+    def anchored(self, tvdb_id: Optional[int]) -> list[Mapping]:
+        """Correspondences of a TheTVDB series that number it from a fixed point."""
+        if not tvdb_id:
+            return []
+        with self._lock:
+            return [m for m in self._items if m.kind == "series" and m.remote_id == tvdb_id and m.anchor]
 
     def titles(self, kind: str, remote_id: Optional[int]) -> list[str]:
         """3cat names given to a TheTVDB/TMDB id."""

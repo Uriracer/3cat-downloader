@@ -668,3 +668,9 @@ input:disabled, input[readonly].is-locked { opacity: .75; cursor: not-allowed; }
 .mappings-list:empty { display: none; }
 .mappings-list li { display: flex; align-items: center; gap: 10px; justify-content: space-between; flex-wrap: wrap; }
 .mappings-list .mapping-text { min-width: 0; overflow-wrap: anywhere; }
+.mappings-list .mapping-actions { display: flex; gap: 6px; }
+.mappings-list .numbering-report { flex-basis: 100%; margin: 2px 0 6px; padding-left: 12px; border-left: 3px solid var(--border, #ccc); font-size: .88rem; }
+.numbering-report ol { margin: 4px 0; padding-left: 18px; }
+.numbering-report .numbering-stop { color: var(--warning, #a15c00); }
+.map-numbering { margin: 10px 0; }
+.map-numbering summary { cursor: pointer; }
